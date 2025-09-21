@@ -1,18 +1,27 @@
 import { Ionicons } from "@expo/vector-icons";
-import * as Location from "expo-location";
-import React, { useState } from "react";
+import { useState } from "react";
 import { Image, SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import Animated, { FadeIn, SlideInRight } from "react-native-reanimated";
 import { Colors } from "./globalStyles";
+import { startTrack, stopTrack } from "./LocationTracking";
 
 const TrackStatus = ({ isTrack = false }) => {
   const [track, setTrack] = useState(isTrack);
-  const trackNow = async () => {
-    await Location.requestForegroundPermissionsAsync();
-    let location = await Location.getCurrentPositionAsync({});
-    setTrack(!track);
-    if (!track) alert("Coordinates\n" + location.coords.latitude + " " + location.coords.longitude);
+
+  // POI ID and Device ID - replace with actual values from your app
+  const poiId = "6892450ac9b90f459b088729";
+  const deviceId = `user_device_${Math.random().toString(16).substr(2, 8)}`;
+
+  const handleStartTrack = async () => {
+    await startTrack(poiId, deviceId);
+    setTrack(true);
   };
+
+  const handleStopTrack = async () => {
+    await stopTrack();
+    setTrack(false);
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
@@ -41,7 +50,9 @@ const TrackStatus = ({ isTrack = false }) => {
             </View>
           </Animated.View>
 
-          <TouchableOpacity onPress={trackNow} style={[styles.actionButton, { backgroundColor: track ? Colors.red : Colors.green }]}>
+          <TouchableOpacity
+            onPress={track ? handleStopTrack : handleStartTrack}
+            style={[styles.actionButton, { backgroundColor: track ? Colors.red : Colors.green }]}>
             <Text style={styles.actionButtonText}>{track ? "Stop Tracking" : "Start Tracking"}</Text>
             <Ionicons name={track ? "stop-circle" : "play"} size={20} color={Colors.white} style={styles.buttonIcon} />
           </TouchableOpacity>

@@ -9,7 +9,14 @@
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "We need your location for tracking purposes",
+        "NSLocationAlwaysUsageDescription": "We need your location even when the app is in the background",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "We need your location at all times for tracking purposes",
+        "UIBackgroundModes": ["location"]
+      },
+      "bundleIdentifier": "com.zam911.Dolcine"
     },
     "android": {
       "adaptiveIcon": {
@@ -17,7 +24,8 @@
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.zam911.Dolcine"
+      "package": "com.zam911.Dolcine",
+      "permissions": ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]
     },
     "web": {
       "bundler": "metro",
@@ -25,7 +33,12 @@
       "favicon": "./assets/images/Logo.png"
     },
     "plugins": [
-      "expo-router"
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow $(PRODUCT_NAME) to use your location."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

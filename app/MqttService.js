@@ -1,0 +1,219 @@
+import { Message, Client as PahoClient } from "paho-mqtt";
+
+class MqttService {
+  client = null;
+  isConnected = false;
+  connectPromise = null;
+  retryCount = 0;
+  maxRetries = 3;
+  host = "192.168.1.96"; // Replace with your MQTT broker IP
+  port = 9001; // WebSocket port for MQTT (usually 8080 or 9001, NOT 1883)
+  clientId = `react_native_${Math.random().toString(16).substr(2, 8)}`;
+
+  // Initialize MQTT connection
+  async connect() {
+    // If already connecting, wait for existing connection attempt
+    if (this.connectPromise) {
+      return this.connectPromise;
+    }
+
+    // If already connected, return immediately
+    if (this.isConnected && this.client) {
+      return Promise.resolve();
+    }
+
+    this.connectPromise = new Promise((resolve, reject) => {
+      try {
+        // Create MQTT client using WebSocket
+        console.log(`Trying to connect to MQTT broker at ${this.host}:${this.port}`);
+
+        this.client = new PahoClient(this.host, this.port, this.clientId);
+
+        // Set up event handlers
+        this.client.onConnectionLost = (responseObject) => {
+          console.log("🔌 MQTT connection lost:", responseObject.errorMessage);
+          this.isConnected = false;
+          this.connectPromise = null;
+
+          // Auto-retry connection if not intentionally disconnected
+          if (responseObject.errorCode !== 0 && this.retryCount < this.maxRetries) {
+            this.retryCount++;
+            console.log(`🔄 Attempting to reconnect... (${this.retryCount}/${this.maxRetries})`);
+            setTimeout(() => {
+              this.connect().catch(console.error);
+            }, 5000 * this.retryCount); // Exponential backoff
+          }
+        };
+
+        this.client.onMessageArrived = (message) => {
+          console.log("📨 MQTT message received:", message.payloadString);
+        };
+
+        // Connection options
+        const connectOptions = {
+          onSuccess: () => {
+            console.log("✅ MQTT connected successfully");
+            this.isConnected = true;
+            this.connectPromise = null;
+            this.retryCount = 0; // Reset retry count on successful connection
+            resolve();
+          },
+          onFailure: (error) => {
+            console.log("❌ MQTT connection failed:", error.errorMessage);
+            this.isConnected = false;
+            this.connectPromise = null;
+            reject(new Error(error.errorMessage));
+          },
+          reconnect: false, // Handle reconnection manually
+          keepAliveInterval: 30,
+          cleanSession: true,
+          timeout: 10,
+        };
+
+        // Connect to broker
+        this.client.connect(connectOptions);
+      } catch (error) {
+        console.error("❌ Failed to connect to MQTT:", error);
+        this.isConnected = false;
+        this.connectPromise = null;
+        reject(error);
+      }
+    });
+
+    return this.connectPromise;
+  }
+
+  // Send location data
+  async sendLocationData(poiId, latitude, longitude, additionalData = {}) {
+    try {
+      // Ensure connection is established
+      if (!this.isConnected || !this.client) {
+        console.warn("⚠️ MQTT not connected, attempting to connect...");
+        await this.connect();
+      }
+
+      if (!this.isConnected) {
+        console.error("❌ Cannot send location data: MQTT not connected");
+        return;
+      }
+
+      const locationData = {
+        poiId: poiId,
+        latitude: latitude,
+        longitude: longitude,
+        accuracy: additionalData.accuracy || 10,
+        speed: additionalData.speed || 0,
+        heading: additionalData.heading || 0,
+        altitude: additionalData.altitude || 0,
+        timestamp: new Date().toISOString(),
+        deviceId: additionalData.deviceId || "react_native_device",
+        batteryLevel: additionalData.batteryLevel || 100,
+        isOnline: true,
+      };
+
+      const topic = "dolcine/poi/location";
+      const messageStr = JSON.stringify(locationData);
+
+      // Create Paho MQTT message using correct constructor
+      const message = new Message(messageStr);
+      message.destinationName = topic;
+      message.qos = 0;
+      message.retained = false;
+
+      this.client.send(message);
+      console.log("📡 Location data sent:", locationData);
+    } catch (error) {
+      console.error("❌ Failed to send location data:", error);
+      // Reset connection on error
+      this.isConnected = false;
+      this.connectPromise = null;
+    }
+  }
+
+  // Send heartbeat
+  async sendHeartbeat(deviceId) {
+    if (!this.isConnected || !this.client) {
+      return;
+    }
+
+    try {
+      const heartbeatData = {
+        deviceId: deviceId,
+        timestamp: new Date().toISOString(),
+        status: "online",
+      };
+
+      const topic = "dolcine/poi/heartbeat";
+      const messageStr = JSON.stringify(heartbeatData);
+
+      // Create Paho MQTT message using correct constructor
+      const message = new Message(messageStr);
+      message.destinationName = topic;
+      message.qos = 0;
+      message.retained = false;
+
+      this.client.send(message);
+      console.log("💓 Heartbeat sent");
+    } catch (error) {
+      console.error("❌ Failed to send heartbeat:", error);
+      // Reset connection on error
+      this.isConnected = false;
+      this.connectPromise = null;
+    }
+  }
+
+  // Subscribe to topics
+  subscribe(topic, callback = null) {
+    if (!this.isConnected || !this.client) {
+      console.warn("⚠️ MQTT not connected, cannot subscribe to topic:", topic);
+      return;
+    }
+
+    try {
+      this.client.subscribe(topic);
+      console.log("✅ Subscribed to topic:", topic);
+
+      if (callback) {
+        // Store callback for this topic
+        this.client.onMessageArrived = (message) => {
+          if (message.destinationName === topic) {
+            callback(message.destinationName, message.payloadString);
+          }
+          console.log("📨 MQTT message received:", message.payloadString);
+        };
+      }
+    } catch (error) {
+      console.error("❌ Failed to subscribe to topic:", error);
+    }
+  }
+
+  // Disconnect
+  disconnect() {
+    try {
+      if (this.client && this.isConnected) {
+        this.retryCount = this.maxRetries; // Prevent auto-reconnect
+        this.client.disconnect();
+        this.isConnected = false;
+        this.connectPromise = null;
+        console.log("🔌 MQTT disconnected");
+      }
+    } catch (error) {
+      console.error("❌ Error during disconnect:", error);
+    }
+  }
+
+  // Check connection status
+  getConnectionStatus() {
+    return this.isConnected;
+  }
+
+  // Force reconnect (useful for manual retry)
+  async forceReconnect() {
+    this.disconnect();
+    this.retryCount = 0;
+    await new Promise((resolve) => setTimeout(resolve, 1000)); // Wait before reconnecting
+    return this.connect();
+  }
+}
+
+export default new MqttService();

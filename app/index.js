@@ -1,5 +1,5 @@
 import * as SplashScreen from "expo-splash-screen";
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Dimensions, Image, ImageBackground, StatusBar, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, ZoomIn, ZoomOut } from "react-native-reanimated";
 import TrackStatus from "./TrackStatus";
