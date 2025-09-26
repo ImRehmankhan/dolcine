@@ -5,11 +5,10 @@ import Animated, { FadeIn, SlideInRight } from "react-native-reanimated";
 import { Colors } from "./globalStyles";
 import { startTrack, stopTrack } from "./LocationTracking";
 
-const TrackStatus = ({ isTrack = false }) => {
+const TrackStatus = ({ isTrack = false, poiId, onLogout }) => {
   const [track, setTrack] = useState(isTrack);
 
-  // POI ID and Device ID - replace with actual values from your app
-  const poiId = "6892450ac9b90f459b088729";
+  // Device ID - generate unique ID for this session
   const deviceId = `user_device_${Math.random().toString(16).substr(2, 8)}`;
 
   const handleStartTrack = async () => {
@@ -26,6 +25,13 @@ const TrackStatus = ({ isTrack = false }) => {
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
         <Image source={require("../assets/images/Logo.png")} style={styles.logo} resizeMode="contain" />
+
+        {onLogout && (
+          <TouchableOpacity style={styles.logoutButton} onPress={onLogout}>
+            <Ionicons name="log-out-outline" size={20} color={Colors.red} />
+            <Text style={styles.logoutText}>Logout</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       <Animated.View entering={FadeIn.duration(600).delay(200)} style={styles.contentContainer}>
@@ -73,11 +79,15 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.background,
   },
   header: {
+    flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     paddingTop: 20,
     paddingBottom: 16,
+    paddingHorizontal: 24,
     borderBottomWidth: 1,
     borderBottomColor: "rgba(0,0,0,0.05)",
+    position: "relative",
   },
   logo: {
     width: 150,
@@ -178,6 +188,22 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: Colors.text,
     opacity: 0.7,
+  },
+  logoutButton: {
+    position: "absolute",
+    right: 24,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: "rgba(234, 84, 85, 0.1)",
+  },
+  logoutText: {
+    fontSize: 12,
+    color: Colors.red,
+    marginLeft: 4,
+    fontWeight: "600",
   },
 });
 

@@ -6,7 +6,7 @@ class MqttService {
   connectPromise = null;
   retryCount = 0;
   maxRetries = 3;
-  host = "192.168.1.96"; // Replace with your MQTT broker IP
+  host = "208.109.191.222"; // Replace with your MQTT broker IP
   port = 9001; // WebSocket port for MQTT (usually 8080 or 9001, NOT 1883)
   clientId = `react_native_${Math.random().toString(16).substr(2, 8)}`;
 
@@ -83,7 +83,7 @@ class MqttService {
     return this.connectPromise;
   }
 
-  // Send location data
+  // Send location data with only required fields
   async sendLocationData(poiId, latitude, longitude, additionalData = {}) {
     try {
       // Ensure connection is established
@@ -97,18 +97,15 @@ class MqttService {
         return;
       }
 
+      // Only include the required fields
       const locationData = {
         poiId: poiId,
-        latitude: latitude,
-        longitude: longitude,
-        accuracy: additionalData.accuracy || 10,
-        speed: additionalData.speed || 0,
-        heading: additionalData.heading || 0,
-        altitude: additionalData.altitude || 0,
+        carrier: additionalData.carrier || "Unknown", // Network carrier (e.g., T-Mobile)
+        status: "Online", // Always "Online" as requested
+        battery: additionalData.battery || 100, // Actual battery percentage
         timestamp: new Date().toISOString(),
-        deviceId: additionalData.deviceId || "react_native_device",
-        batteryLevel: additionalData.batteryLevel || 100,
-        isOnline: true,
+        longitude: longitude,
+        latitude: latitude,
       };
 
       const topic = "dolcine/poi/location";
@@ -121,7 +118,10 @@ class MqttService {
       message.retained = false;
 
       this.client.send(message);
-      console.log("📡 Location data sent:", locationData);
+
+      const now = new Date();
+      const formattedTime = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
+      console.log("📡 Location data sent:", formattedTime);
     } catch (error) {
       console.error("❌ Failed to send location data:", error);
       // Reset connection on error

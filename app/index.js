@@ -2,24 +2,52 @@ import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useState } from "react";
 import { Dimensions, Image, ImageBackground, StatusBar, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, ZoomIn, ZoomOut } from "react-native-reanimated";
-import TrackStatus from "./TrackStatus";
 import { Colors } from "./globalStyles";
+import LoginScreen from "./LoginScreen";
+import StorageService from "./StorageService";
+import TrackStatus from "./TrackStatus";
 
 const { width, height } = Dimensions.get("window");
 
 export default function App() {
   const [appReady, setAppReady] = useState(false);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [currentPoiId, setCurrentPoiId] = useState(null);
 
   useEffect(() => {
     const prepareApp = async () => {
       // Simulate loading or asset preparation
       await new Promise((resolve) => setTimeout(resolve, 2100));
+
+      // Check if user is already logged in
+      const storedPoiId = await StorageService.getPOIId();
+      if (storedPoiId) {
+        setCurrentPoiId(storedPoiId);
+        setIsLoggedIn(true);
+        console.log("✅ User already logged in with POI ID:", storedPoiId);
+      } else {
+        console.log("🔐 No stored POI ID found, showing login screen");
+      }
+
       setAppReady(true);
       await SplashScreen.hideAsync();
     };
 
     prepareApp();
   }, []);
+
+  const handleLoginSuccess = (poiId) => {
+    setCurrentPoiId(poiId);
+    setIsLoggedIn(true);
+    console.log("✅ Login successful, POI ID:", poiId);
+  };
+
+  const handleLogout = async () => {
+    await StorageService.clearUserData();
+    setCurrentPoiId(null);
+    setIsLoggedIn(false);
+    console.log("🔐 User logged out");
+  };
 
   if (!appReady) {
     return (
@@ -46,10 +74,21 @@ export default function App() {
     );
   }
 
+  // Show login screen if not logged in
+  if (!isLoggedIn) {
+    return (
+      <Animated.View entering={FadeIn.duration(300)} style={{ flex: 1 }}>
+        <StatusBar backgroundColor={Colors.background} barStyle="dark-content" />
+        <LoginScreen onLoginSuccess={handleLoginSuccess} />
+      </Animated.View>
+    );
+  }
+
+  // Show main app if logged in
   return (
     <Animated.View entering={FadeIn.duration(300)} style={{ flex: 1 }}>
       <StatusBar backgroundColor={Colors.background} barStyle="dark-content" />
-      <TrackStatus isTrack={false} />
+      <TrackStatus isTrack={false} poiId={currentPoiId} onLogout={handleLogout} />
     </Animated.View>
   );
 }
