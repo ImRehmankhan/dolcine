@@ -1,3 +1,4 @@
+import { MQTT_HOST, MQTT_PORT } from "@env";
 import { Message, Client as PahoClient } from "paho-mqtt";
 
 class MqttService {
@@ -6,8 +7,8 @@ class MqttService {
   connectPromise = null;
   retryCount = 0;
   maxRetries = 3;
-  host = "208.109.191.222"; // Replace with your MQTT broker IP
-  port = 9001; // WebSocket port for MQTT (usually 8080 or 9001, NOT 1883)
+  host = MQTT_HOST || "208.109.191.222"; // MQTT broker IP from environment
+  port = parseInt(MQTT_PORT) || 9001; // WebSocket port for MQTT from environment
   clientId = `react_native_${Math.random().toString(16).substr(2, 8)}`;
 
   // Initialize MQTT connection

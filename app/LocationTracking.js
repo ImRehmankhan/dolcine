@@ -1,3 +1,4 @@
+import { SEND_LOCATION_INTERVAL } from "@env";
 import * as Battery from "expo-battery";
 import * as Cellular from "expo-cellular";
 import * as Location from "expo-location";
@@ -8,7 +9,7 @@ let locationSubscription = null;
 let locationTimer = null;
 let currentLocation = null;
 let currentPoiId = null;
-const sendLocationInterval = 2000;
+const sendLocationInterval = parseInt(SEND_LOCATION_INTERVAL) || 2000;
 
 const requestPermissions = async () => {
   let { status: foregroundStatus } = await Location.requestForegroundPermissionsAsync();

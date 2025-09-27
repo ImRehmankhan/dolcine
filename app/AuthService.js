@@ -1,8 +1,10 @@
+import { API_BASE_URL } from "@env";
+
 // Authentication API Service
 class AuthService {
   constructor() {
     // Your actual API endpoint
-    this.baseURL = "http://192.168.1.96:8080/api/location";
+    this.baseURL = API_BASE_URL || "http://192.168.1.96:8080/api/location";
   }
 
   /**
