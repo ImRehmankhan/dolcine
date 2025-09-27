@@ -120,8 +120,14 @@ class MqttService {
       this.client.send(message);
 
       const now = new Date();
-      const formattedTime = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
-      console.log("📡 Location data sent:", formattedTime);
+      const formattedTime = now.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
+      const milliseconds = now.getMilliseconds().toString().padStart(3, "0");
+      console.log(`📡 [${formattedTime}.${milliseconds}] Location data sent to MQTT`);
     } catch (error) {
       console.error("❌ Failed to send location data:", error);
       // Reset connection on error

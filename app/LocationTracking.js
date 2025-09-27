@@ -5,6 +5,10 @@ import MqttService from "./MqttService";
 import StorageService from "./StorageService";
 
 let locationSubscription = null;
+let locationTimer = null;
+let currentLocation = null;
+let currentPoiId = null;
+const sendLocationInterval = 3000;
 
 const requestPermissions = async () => {
   let { status: foregroundStatus } = await Location.requestForegroundPermissionsAsync();
@@ -22,6 +26,40 @@ const requestPermissions = async () => {
   return true;
 };
 
+// Function to send current location data
+const sendCurrentLocationData = async () => {
+  if (!currentLocation || !currentPoiId) {
+    console.warn("⚠️ No location or POI ID available to send");
+    return;
+  }
+
+  try {
+    // Get actual battery level (0-1, convert to percentage)
+    const batteryLevel = await Battery.getBatteryLevelAsync();
+    const batteryPercentage = Math.round(batteryLevel * 100);
+
+    // Get carrier information
+    const carrierName = await Cellular.getCarrierNameAsync();
+
+    const locationData = {
+      battery: batteryPercentage,
+      carrier: carrierName || "Unknown",
+    };
+
+    // Send location data via MQTT with only required fields
+    MqttService.sendLocationData(currentPoiId, currentLocation.coords.latitude, currentLocation.coords.longitude, locationData);
+  } catch (error) {
+    console.error("Error sending location data:", error);
+    // Fallback: send location without device info
+    if (currentLocation && currentPoiId) {
+      MqttService.sendLocationData(currentPoiId, currentLocation.coords.latitude, currentLocation.coords.longitude, {
+        battery: 100,
+        carrier: "Unknown",
+      });
+    }
+  }
+};
+
 export const startTrack = async (poiId = null, deviceId = "user_device_12345") => {
   try {
     // Get POI ID from storage if not provided
@@ -33,6 +71,7 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
       }
     }
 
+    currentPoiId = poiId;
     console.log("📍 Starting location tracking with POI ID:", poiId);
 
     const permissionGranted = await requestPermissions();
@@ -44,61 +83,61 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
     // Enable background location updates
     await Location.enableNetworkProviderAsync();
 
-    // Start location updates every 3 minutes (180000 ms)
+    // Start location updates with high frequency for accurate position
     locationSubscription = await Location.watchPositionAsync(
       {
         accuracy: Location.Accuracy.Balanced,
-        timeInterval: 10000, // 3 minutes
-        distanceInterval: 0,
+        timeInterval: 1000, // Update location every 1 second for accuracy
+        distanceInterval: 0, // Update on 1 meter movement
         mayShowUserSettingsDialog: true,
       },
-      async (location) => {
-        try {
-          // Get actual battery level (0-1, convert to percentage)
-          const batteryLevel = await Battery.getBatteryLevelAsync();
-          const batteryPercentage = Math.round(batteryLevel * 100);
-
-          // Get carrier information
-          const carrierName = await Cellular.getCarrierNameAsync();
-
-          const locationData = {
-            battery: batteryPercentage,
-            carrier: carrierName || "Unknown",
-          };
-
-          // console.log("📍 Current position:", {
-          //   latitude: location.coords.latitude,
-          //   longitude: location.coords.longitude,
-          //   battery: batteryPercentage + "%",
-          //   carrier: carrierName || "Unknown"
-          // });
-
-          // Send location data via MQTT with only required fields
-          MqttService.sendLocationData(poiId, location.coords.latitude, location.coords.longitude, locationData);
-        } catch (error) {
-          console.error("Error getting device info:", error);
-          // Fallback: send location without device info
-          MqttService.sendLocationData(poiId, location.coords.latitude, location.coords.longitude, {
-            battery: null,
-            carrier: null,
-          });
-        }
+      (location) => {
+        // Just store the location, don't send immediately
+        currentLocation = location;
+        console.log("📍 Location updated:", {
+          lat: location.coords.latitude.toFixed(6),
+          lng: location.coords.longitude.toFixed(6),
+          accuracy: location.coords.accuracy?.toFixed(1) + "m",
+        });
       }
     );
 
-    console.log("✅ Location tracking started with MQTT integration");
+    // Set up reliable timer to send location data every 3 seconds
+    locationTimer = setInterval(() => {
+      sendCurrentLocationData();
+    }, sendLocationInterval); // SENDS LOCATION DATA TO MQTT EVERY MILLISECONDS
+
+    // Send initial location data immediately
+    setTimeout(() => {
+      sendCurrentLocationData();
+    }, 1000); // Send after 1 second to ensure we have initial location
+
+    console.log(`✅ Location tracking started with ${sendLocationInterval} ms interval`);
   } catch (error) {
     console.error("Error starting location tracking:", error);
   }
 };
 
 export const stopTrack = () => {
+  // Stop location updates
   if (locationSubscription) {
     locationSubscription.remove();
     locationSubscription = null;
-    console.log("Location tracking stopped");
+    console.log("📍 Location subscription stopped");
   }
 
+  // Stop the timer
+  if (locationTimer) {
+    clearInterval(locationTimer);
+    locationTimer = null;
+    console.log("⏰ Location timer stopped");
+  }
+
+  // Clear stored data
+  currentLocation = null;
+  currentPoiId = null;
+
+  // Disconnect MQTT
   MqttService.disconnect();
-  console.log("MQTT disconnected");
+  console.log("🔌 MQTT disconnected");
 };
