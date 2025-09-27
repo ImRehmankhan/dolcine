@@ -8,7 +8,7 @@ let locationSubscription = null;
 let locationTimer = null;
 let currentLocation = null;
 let currentPoiId = null;
-const sendLocationInterval = 3000;
+const sendLocationInterval = 2000;
 
 const requestPermissions = async () => {
   let { status: foregroundStatus } = await Location.requestForegroundPermissionsAsync();
@@ -92,27 +92,33 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
         mayShowUserSettingsDialog: true,
       },
       (location) => {
-        // Just store the location, don't send immediately
+        // Store the location and send if this is the first fix
+        const wasFirstLocation = !currentLocation;
         currentLocation = location;
         console.log("📍 Location updated:", {
           lat: location.coords.latitude.toFixed(6),
           lng: location.coords.longitude.toFixed(6),
           accuracy: location.coords.accuracy?.toFixed(1) + "m",
         });
+
+        // Send location immediately on first GPS fix and start the timer
+        if (wasFirstLocation) {
+          console.log("🎯 First location fix obtained, sending data");
+          sendCurrentLocationData();
+
+          // Now start the timer for regular updates
+          locationTimer = setInterval(() => {
+            sendCurrentLocationData();
+          }, sendLocationInterval);
+          console.log(`⏰ Regular location sending started with ${sendLocationInterval} ms interval`);
+        }
       }
     );
 
-    // Set up reliable timer to send location data every 3 seconds
-    locationTimer = setInterval(() => {
-      sendCurrentLocationData();
-    }, sendLocationInterval); // SENDS LOCATION DATA TO MQTT EVERY MILLISECONDS
+    // Timer will be started automatically when first location is obtained
+    // This prevents sending attempts before GPS gets a fix
 
-    // Send initial location data immediately
-    setTimeout(() => {
-      sendCurrentLocationData();
-    }, 1000); // Send after 1 second to ensure we have initial location
-
-    console.log(`✅ Location tracking started with ${sendLocationInterval} ms interval`);
+    console.log(`✅ Location tracking started, waiting for GPS fix...`);
   } catch (error) {
     console.error("Error starting location tracking:", error);
   }
