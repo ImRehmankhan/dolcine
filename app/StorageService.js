@@ -40,7 +40,7 @@ class StorageService {
   async getPOIId() {
     try {
       const poiId = await AsyncStorage.getItem(this.POI_ID_KEY);
-      console.log("📱 Retrieved POI ID from storage:", poiId || "Not found");
+      // console.log("📱 Retrieved POI ID from storage:", poiId || "Not found");
       return poiId;
     } catch (error) {
       console.error("❌ Failed to retrieve POI ID:", error);
@@ -161,6 +161,47 @@ class StorageService {
     } catch (error) {
       console.error("❌ Failed to update POI ID:", error);
       return false;
+    }
+  }
+
+  /**
+   * Save a location to the offline queue (when MQTT/network is unavailable)
+   * @param {{lat:number, lng:number, meta?:object}} locationData
+   */
+  async saveQueuedLocation(locationData) {
+    try {
+      const existingQueue = JSON.parse(await AsyncStorage.getItem("@dolcine_offline_queue")) || [];
+      existingQueue.push(locationData);
+      await AsyncStorage.setItem("@dolcine_offline_queue", JSON.stringify(existingQueue));
+      console.log("💾 Location saved to offline queue:", locationData);
+    } catch (error) {
+      console.error("❌ Failed to save queued location:", error);
+    }
+  }
+
+  /**
+   * Retrieve all queued locations
+   * @returns {Promise<Array<{lat:number, lng:number, meta?:object}>>}
+   */
+  async getQueuedLocations() {
+    try {
+      const data = await AsyncStorage.getItem("@dolcine_offline_queue");
+      return data ? JSON.parse(data) : [];
+    } catch (error) {
+      console.error("❌ Failed to get queued locations:", error);
+      return [];
+    }
+  }
+
+  /**
+   * Clear all queued locations (after successful resend)
+   */
+  async clearQueuedLocations() {
+    try {
+      await AsyncStorage.removeItem("@dolcine_offline_queue");
+      console.log("🧹 Cleared offline location queue");
+    } catch (error) {
+      console.error("❌ Failed to clear queued locations:", error);
     }
   }
 }

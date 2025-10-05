@@ -104,7 +104,7 @@ class MqttService {
         carrier: additionalData.carrier || "Unknown", // Network carrier (e.g., T-Mobile)
         status: "Online", // Always "Online" as requested
         battery: additionalData.battery || 100, // Actual battery percentage
-        timestamp: new Date().toISOString(),
+        timestamp: additionalData.timestamp || new Date().toISOString(),
         longitude: longitude,
         latitude: latitude,
       };

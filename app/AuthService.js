@@ -4,7 +4,7 @@ import { API_BASE_URL } from "@env";
 class AuthService {
   constructor() {
     // Your actual API endpoint
-    this.baseURL = API_BASE_URL || "http://192.168.1.96:8080/api/location";
+    this.baseURL = API_BASE_URL || "http://208.109.191.222/api/location";
   }
 
   /**
@@ -15,6 +15,7 @@ class AuthService {
    */
   async authenticateUser(email, code) {
     try {
+      console.log(this.baseURL);
       const response = await fetch(`${this.baseURL}/login`, {
         method: "POST",
         headers: {

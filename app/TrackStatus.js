@@ -1,15 +1,32 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Image, SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import Animated, { FadeIn, SlideInRight } from "react-native-reanimated";
 import { Colors } from "./globalStyles";
-import { startTrack, stopTrack } from "./LocationTracking";
+import { isTrackingActive, startTrack, stopTrack } from "./LocationTracking";
 
 const TrackStatus = ({ isTrack = false, poiId, onLogout }) => {
   const [track, setTrack] = useState(isTrack);
 
   // Device ID - generate unique ID for this session
   const deviceId = `user_device_${Math.random().toString(16).substr(2, 8)}`;
+
+  // Check if background task is already running on component mount
+  useEffect(() => {
+    const checkTrackingStatus = async () => {
+      try {
+        const isActive = await isTrackingActive();
+        if (isActive) {
+          setTrack(true);
+          console.log("📍 Background location task is already running");
+        }
+      } catch (error) {
+        console.error("Error checking tracking status:", error);
+      }
+    };
+
+    checkTrackingStatus();
+  }, []);
 
   const handleStartTrack = async () => {
     await startTrack(poiId, deviceId);
