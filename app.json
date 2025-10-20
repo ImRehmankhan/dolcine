@@ -10,14 +10,13 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.zam911.Dolcine",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "We need your location for tracking purposes.",
-        "NSLocationAlwaysUsageDescription": "We need your location even when the app is in the background.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "We need your location at all times for tracking purposes.",
+        "NSLocationWhenInUseUsageDescription": "We use your location to show your position and track routes.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "We use your location to continue tracking even when the app is closed or in the background.",
         "UIBackgroundModes": ["location"],
         "ITSAppUsesNonExemptEncryption": false
-      },
-      "bundleIdentifier": "com.zam911.Dolcine"
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -45,7 +44,8 @@
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "Allow $(PRODUCT_NAME) to use your location.",
+          "locationWhenInUsePermission": "Allow $(PRODUCT_NAME) to access your location while using the app.",
+          "locationAlwaysAndWhenInUsePermission": "Allow $(PRODUCT_NAME) to access your location even when the app is in the background.",
           "isAndroidForegroundServiceEnabled": true
         }
       ],

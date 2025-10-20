@@ -7,7 +7,7 @@ class MqttService {
   connectPromise = null;
   retryCount = 0;
   maxRetries = 3;
-  host = MQTT_HOST || "208.109.191.222"; // MQTT broker IP from environment
+  host = MQTT_HOST || "dolcinetech.com"; // MQTT broker IP from environment
   port = parseInt(MQTT_PORT) || 9001; // WebSocket port for MQTT from environment
   clientId = `react_native_${Math.random().toString(16).substr(2, 8)}`;
 

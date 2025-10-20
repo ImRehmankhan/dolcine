@@ -10,7 +10,7 @@ let locationSubscription = null;
 let locationTimer = null;
 let currentLocation = null;
 let currentPoiId = null;
-const sendLocationInterval = parseInt(SEND_LOCATION_INTERVAL) || 2000;
+const sendLocationInterval = parseInt(SEND_LOCATION_INTERVAL) || 15000;
 const LOCATION_TASK_NAME = "background-location-task";
 
 TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {

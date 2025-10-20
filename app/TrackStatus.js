@@ -85,6 +85,20 @@ const TrackStatus = ({ isTrack = false, poiId, onLogout }) => {
           <Ionicons name="lock-closed" size={16} color={Colors.text} style={styles.securityIcon} />
           <Text style={styles.securityText}>Data is encrypted and secured following industry standards</Text>
         </View>
+
+        <Animated.View entering={FadeIn.duration(800).delay(300)} style={styles.infoCard}>
+          <View style={styles.infoHeader}>
+            <Text style={styles.infoTitle}>📍 Why Dolcine needs your location:</Text>
+          </View>
+          <Text style={styles.infoText}>Dolcine helps law enforcement ensure your safety and verify your location when required.</Text>
+          <Text style={styles.infoText}>
+            Your live location, battery, and carrier info are securely sent to Dolcine servers only when you start tracking.
+          </Text>
+          <Text style={styles.infoText}>
+            Please allow <Text style={styles.boldText}>location access all the time</Text> so background updates work correctly, even if the app is
+            closed.
+          </Text>
+        </Animated.View>
       </Animated.View>
     </SafeAreaView>
   );
@@ -114,6 +128,40 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 24,
     justifyContent: "center",
+  },
+  infoCard: {
+    backgroundColor: Colors.white,
+    borderRadius: 16,
+    padding: 20,
+    marginBottom: 2,
+    marginTop: 16,
+    borderLeftWidth: 4,
+    borderLeftColor: Colors.primary,
+    shadowColor: Colors.primary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 4,
+  },
+  infoHeader: {
+    marginBottom: 12,
+  },
+  infoTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: Colors.primary,
+    lineHeight: 24,
+  },
+  infoText: {
+    fontSize: 14,
+    color: Colors.text,
+    lineHeight: 20,
+    marginBottom: 8,
+    opacity: 0.85,
+  },
+  boldText: {
+    fontWeight: "700",
+    color: Colors.primary,
   },
   card: {
     backgroundColor: Colors.white,

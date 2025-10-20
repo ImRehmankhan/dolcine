@@ -4,7 +4,7 @@ import { API_BASE_URL } from "@env";
 class AuthService {
   constructor() {
     // Your actual API endpoint
-    this.baseURL = API_BASE_URL || "http://208.109.191.222/api/location";
+    this.baseURL = API_BASE_URL || "https://dolcinetech.com/api/location";
   }
 
   /**
