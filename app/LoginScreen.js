@@ -85,7 +85,7 @@ const LoginScreen = ({ onLoginSuccess }) => {
             <Animated.View entering={FadeIn.duration(800)} style={styles.header}>
               <Image source={require("../assets/images/Logo.png")} style={styles.logo} resizeMode="contain" />
               <Text style={styles.title}>Welcome Back</Text>
-              <Text style={styles.subtitle}>Enter your credentials to access tracking</Text>
+              <Text style={styles.subtitle}>Authorized users can log in to start secure location tracking registered by Dolcine Tech.</Text>
             </Animated.View>
 
             {/* Login Form */}
@@ -139,7 +139,7 @@ const LoginScreen = ({ onLoginSuccess }) => {
             {/* Security Note */}
             <Animated.View entering={FadeIn.delay(800).duration(500)} style={styles.securityNote}>
               <Ionicons name="shield-checkmark-outline" size={16} color={Colors.text} style={styles.securityIcon} />
-              <Text style={styles.securityText}>Your credentials are secured with end-to-end encryption</Text>
+              <Text style={styles.securityText}>Your credentials are secured with end-to-end encryption.</Text>
             </Animated.View>
           </View>
         </TouchableWithoutFeedback>

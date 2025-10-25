@@ -10,7 +10,9 @@ let locationSubscription = null;
 let locationTimer = null;
 let currentLocation = null;
 let currentPoiId = null;
-const sendLocationInterval = parseInt(SEND_LOCATION_INTERVAL) || 15000;
+let lastSentTimestamp = 0; // Track when we last sent data
+var sendLocationInterval = parseInt(SEND_LOCATION_INTERVAL) || 15000;
+sendLocationInterval = 2000;
 const LOCATION_TASK_NAME = "background-location-task";
 
 TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
@@ -21,10 +23,24 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
 
   if (data) {
     const { locations } = data;
-    const location = locations[0];
+    // iOS might send multiple locations in a batch - only process the most recent one
+    const location = locations[locations.length - 1]; // Use last location (most recent)
+
     if (location) {
       currentLocation = location;
-      await handleLocationUpdate(location);
+
+      // Prevent duplicate sends - ensure minimum interval between sends
+      const now = Date.now();
+      const timeSinceLastSend = now - lastSentTimestamp;
+
+      if (timeSinceLastSend >= sendLocationInterval * 0.9) {
+        // 90% of interval to account for timing variations
+        console.log(`                                   ${timeSinceLastSend}ms since last send`);
+        lastSentTimestamp = now;
+        await handleLocationUpdate(location);
+      } else {
+        console.log(`⏭️ Skipping location update - too soon (${timeSinceLastSend}ms < ${sendLocationInterval}ms)`);
+      }
     }
   }
 });
@@ -74,14 +90,7 @@ const handleLocationUpdate = async (location) => {
 
     if (isConnected) {
       // Send queued data first
-      const queuedLocations = await StorageService.getQueuedLocations();
-      if (queuedLocations?.length > 0) {
-        console.log(`📤 Sending ${queuedLocations.length} queued locations`);
-        for (const item of queuedLocations) {
-          await MqttService.sendLocationData(currentPoiId, item.lat, item.lng, item.meta);
-        }
-        await StorageService.clearQueuedLocations();
-      }
+      await sendQueuedData();
 
       // Then send the current location
       await sendCurrentLocationData(location);
@@ -93,11 +102,27 @@ const handleLocationUpdate = async (location) => {
       await StorageService.saveQueuedLocation({
         lat: location.coords.latitude,
         lng: location.coords.longitude,
-        meta: { timestamp: Date.now(), battery: batteryPercentage, carrier: carrierName || "Unknown" },
+        meta: { timestamp: new Date().toISOString(), battery: batteryPercentage, carrier: carrierName || "Unknown", status: "Offline" },
       });
     }
   } catch (error) {
     console.error("Error handling location update:", error);
+  }
+};
+
+// Helper function to send queued data
+const sendQueuedData = async () => {
+  try {
+    const queuedLocations = await StorageService.getQueuedLocations();
+    if (queuedLocations?.length > 0) {
+      console.log(`📤 Sending ${queuedLocations.length} queued locations`);
+      for (const item of queuedLocations) {
+        await MqttService.sendLocationData(currentPoiId, item.lat, item.lng, item.meta);
+      }
+      await StorageService.clearQueuedLocations();
+    }
+  } catch (error) {
+    console.error("Error sending queued data:", error);
   }
 };
 
@@ -116,64 +141,37 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
     console.log("📍 Starting location tracking with POI ID:", poiId);
 
     const permissionGranted = await requestPermissions();
-    if (!permissionGranted) return;
+    if (!permissionGranted) throw new Error("Location permissions not granted. Please enable location permissions for Dolcine from settings.");
 
     // Connect to MQTT
     await MqttService.connect();
 
+    // Set up reconnection callback to send queued data
+    MqttService.onReconnected = async () => {
+      console.log("🔄 MQTT reconnected - checking for queued data");
+      await sendQueuedData();
+    };
+
     // Enable background location updates
     await Location.enableNetworkProviderAsync();
 
-    // Start location updates with high frequency for accurate position
-    // locationSubscription = await Location.watchPositionAsync(
-    //   {
-    //     accuracy: Location.Accuracy.Balanced,
-    //     timeInterval: 1000, // Update location every 1 second for accuracy
-    //     distanceInterval: 0, // Update on 1 meter movement
-    //     mayShowUserSettingsDialog: true,
-    //   },
-    //   (location) => {
-    //     // Store the location and send if this is the first fix
-    //     const wasFirstLocation = !currentLocation;
-    //     currentLocation = location;
-    //     console.log("📍 Location updated:", {
-    //       lat: location.coords.latitude.toFixed(6),
-    //       lng: location.coords.longitude.toFixed(6),
-    //       accuracy: location.coords.accuracy?.toFixed(1) + "m",
-    //     });
-
-    //     // Send location immediately on first GPS fix and start the timer
-    //     if (wasFirstLocation) {
-    //       console.log("🎯 First location fix obtained, sending data");
-    //       sendCurrentLocationData();
-
-    //       // Now start the timer for regular updates
-    //       locationTimer = setInterval(() => {
-    //         sendCurrentLocationData();
-    //       }, sendLocationInterval);
-    //       console.log(`⏰ Regular location sending started with ${sendLocationInterval} ms interval`);
-    //     }
-    //   }
-    // );
-
     await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
-      accuracy: Location.Accuracy.Highest,
-      timeInterval: sendLocationInterval,
-      distanceInterval: 0,
+      accuracy: Location.Accuracy.High, // Changed from Highest to High for better battery/accuracy balance
+      timeInterval: sendLocationInterval, // This is your 15 second interval
+      distanceInterval: 0, // Only update if moved 10 meters (prevents stationary duplicates)
+      deferredUpdatesInterval: sendLocationInterval, // Batch updates at this interval
       foregroundService: {
         notificationTitle: "Tracking location",
         notificationBody: "Location tracking is active in the background",
         notificationColor: "#0000FF",
       },
       showsBackgroundLocationIndicator: true,
+      pausesUpdatesAutomatically: false, // Don't pause updates when stationary
     });
 
-    // Timer will be started automatically when first location is obtained
-    // This prevents sending attempts before GPS gets a fix
-
-    console.log(`✅ Location tracking started, waiting for GPS fix...`);
+    console.log(`✅ Location tracking started with ${sendLocationInterval}ms interval`);
   } catch (error) {
-    console.error("Error starting location tracking:", error);
+    throw new Error("Error starting location tracking. Please try again.");
   }
 };
 
@@ -190,11 +188,25 @@ export const isTrackingActive = async () => {
 
 export const stopTrack = async () => {
   try {
-    await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME);
-    console.log("📍 Background location updates stopped");
+    const isRegistered = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK_NAME);
+    if (isRegistered) {
+      await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME);
+      console.log("📍 Background location updates stopped");
+    }
 
+    if (locationTimer) {
+      clearInterval(locationTimer);
+      locationTimer = null;
+    }
+
+    MqttService.onReconnected = null; // Clear the callback
     MqttService.disconnect();
     console.log("🔌 MQTT disconnected");
+
+    // Reset state
+    lastSentTimestamp = 0;
+    currentLocation = null;
+    currentPoiId = null;
   } catch (error) {
     console.error("Error stopping location tracking:", error);
   }

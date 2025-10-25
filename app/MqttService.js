@@ -6,10 +6,11 @@ class MqttService {
   isConnected = false;
   connectPromise = null;
   retryCount = 0;
-  maxRetries = 3;
+  maxRetries = 100000;
   host = MQTT_HOST || "dolcinetech.com"; // MQTT broker IP from environment
   port = parseInt(MQTT_PORT) || 9001; // WebSocket port for MQTT from environment
   clientId = `react_native_${Math.random().toString(16).substr(2, 8)}`;
+  onReconnected = null; // Callback for when connection is restored
 
   // Initialize MQTT connection
   async connect() {
@@ -27,22 +28,32 @@ class MqttService {
       try {
         // Create MQTT client using WebSocket
         console.log(`Trying to connect to MQTT broker at ${this.host}:${this.port}`);
-
-        this.client = new PahoClient(this.host, this.port, this.clientId);
+        try {
+          this.client = new PahoClient(this.host, this.port, this.clientId);
+        } catch (error) {
+          console.error("❌ Failed to create MQTT client:", error);
+          this.isConnected = false;
+          this.connectPromise = null;
+          reject(error);
+          return this.connectPromise;
+        }
 
         // Set up event handlers
         this.client.onConnectionLost = (responseObject) => {
-          console.log("🔌 MQTT connection lost:", responseObject.errorMessage);
+          console.log("🔌 MQTT connection lost:", responseObject.errorMessage || "Network disconnected");
           this.isConnected = false;
           this.connectPromise = null;
 
           // Auto-retry connection if not intentionally disconnected
           if (responseObject.errorCode !== 0 && this.retryCount < this.maxRetries) {
             this.retryCount++;
-            console.log(`🔄 Attempting to reconnect... (${this.retryCount}/${this.maxRetries})`);
+            const backoffDelay = Math.min(1000 * Math.pow(2, Math.min(this.retryCount - 1, 5)), 30000); // Max 30s
+            console.log(`🔄 Attempting to reconnect in ${backoffDelay}ms... (${this.retryCount}/${this.maxRetries})`);
             setTimeout(() => {
-              this.connect().catch(console.error);
-            }, 5000 * this.retryCount); // Exponential backoff
+              this.connect().catch((err) => {
+                console.log("🔄 Reconnection attempt failed, will retry...");
+              });
+            }, backoffDelay);
           }
         };
 
@@ -52,11 +63,20 @@ class MqttService {
 
         // Connection options
         const connectOptions = {
-          onSuccess: () => {
+          onSuccess: async () => {
             console.log("✅ MQTT connected successfully");
             this.isConnected = true;
             this.connectPromise = null;
             this.retryCount = 0; // Reset retry count on successful connection
+
+            // Notify LocationTracking that connection is restored
+            if (this.onReconnected) {
+              try {
+                await this.onReconnected();
+              } catch (error) {
+                console.error("Error in reconnection callback:", error);
+              }
+            }
             resolve();
           },
           onFailure: (error) => {
@@ -90,7 +110,12 @@ class MqttService {
       // Ensure connection is established
       if (!this.isConnected || !this.client) {
         console.warn("⚠️ MQTT not connected, attempting to connect...");
-        await this.connect();
+        try {
+          await this.connect();
+        } catch (error) {
+          console.error("❌ Failed to connect to MQTT:", error);
+        }
+        return;
       }
 
       if (!this.isConnected) {
@@ -102,7 +127,7 @@ class MqttService {
       const locationData = {
         poiId: poiId,
         carrier: additionalData.carrier || "Unknown", // Network carrier (e.g., T-Mobile)
-        status: "Online", // Always "Online" as requested
+        status: additionalData.status || "Online", // Always "Online" as requested
         battery: additionalData.battery || 100, // Actual battery percentage
         timestamp: additionalData.timestamp || new Date().toISOString(),
         longitude: longitude,
@@ -117,8 +142,11 @@ class MqttService {
       message.destinationName = topic;
       message.qos = 0;
       message.retained = false;
-
-      this.client.send(message);
+      try {
+        this.client.send(message);
+      } catch (e) {
+        alert("Error sending location data via MQTT:", e);
+      }
 
       const now = new Date();
       const formattedTime = now.toLocaleTimeString([], {

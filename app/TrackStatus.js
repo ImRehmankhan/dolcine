@@ -29,8 +29,12 @@ const TrackStatus = ({ isTrack = false, poiId, onLogout }) => {
   }, []);
 
   const handleStartTrack = async () => {
-    await startTrack(poiId, deviceId);
-    setTrack(true);
+    try {
+      await startTrack(poiId, deviceId);
+      setTrack(true);
+    } catch (error) {
+      alert(error);
+    }
   };
 
   const handleStopTrack = async () => {
