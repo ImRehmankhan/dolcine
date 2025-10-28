@@ -12,7 +12,7 @@ let currentLocation = null;
 let currentPoiId = null;
 let lastSentTimestamp = 0; // Track when we last sent data
 var sendLocationInterval = parseInt(SEND_LOCATION_INTERVAL) || 15000;
-sendLocationInterval = 2000;
+sendLocationInterval = 15000;
 const LOCATION_TASK_NAME = "background-location-task";
 
 TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
@@ -132,19 +132,33 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
     if (!poiId) {
       poiId = await StorageService.getPOIId();
       if (!poiId) {
-        console.error("❌ No POI ID available for tracking");
-        return;
+        throw new Error("POI ID is missing. Please log out and log in again.");
       }
     }
 
     currentPoiId = poiId;
     console.log("📍 Starting location tracking with POI ID:", poiId);
 
+    // Check location permissions
     const permissionGranted = await requestPermissions();
-    if (!permissionGranted) throw new Error("Location permissions not granted. Please enable location permissions for Dolcine from settings.");
+    if (!permissionGranted) {
+      throw new Error("Location permissions not granted. Please enable location permissions for Dolcine from settings.");
+    }
 
-    // Connect to MQTT
-    await MqttService.connect();
+    // Connect to MQTT with proper error handling
+    try {
+      await MqttService.connect();
+    } catch (mqttError) {
+      console.error("❌ MQTT connection error:", mqttError);
+      // Check for common MQTT/network errors
+      if (mqttError.message?.includes("AMQJS") || mqttError.message?.includes("Socket")) {
+        throw new Error("Unable to connect to server. Please check your internet connection and try again.");
+      } else if (mqttError.message?.includes("timeout")) {
+        throw new Error("Connection timeout. Please check your internet connection and try again.");
+      } else {
+        throw new Error("Failed to connect to tracking server. Please check your internet connection.");
+      }
+    }
 
     // Set up reconnection callback to send queued data
     MqttService.onReconnected = async () => {
@@ -153,25 +167,38 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
     };
 
     // Enable background location updates
-    await Location.enableNetworkProviderAsync();
+    try {
+      await Location.enableNetworkProviderAsync();
+    } catch (locationError) {
+      console.error("❌ Location service error:", locationError);
+      throw new Error("Unable to enable location services. Please ensure location services are enabled on your device.");
+    }
 
-    await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
-      accuracy: Location.Accuracy.High, // Changed from Highest to High for better battery/accuracy balance
-      timeInterval: sendLocationInterval, // This is your 15 second interval
-      distanceInterval: 0, // Only update if moved 10 meters (prevents stationary duplicates)
-      deferredUpdatesInterval: sendLocationInterval, // Batch updates at this interval
-      foregroundService: {
-        notificationTitle: "Tracking location",
-        notificationBody: "Location tracking is active in the background",
-        notificationColor: "#0000FF",
-      },
-      showsBackgroundLocationIndicator: true,
-      pausesUpdatesAutomatically: false, // Don't pause updates when stationary
-    });
+    // Start location tracking
+    try {
+      await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
+        accuracy: Location.Accuracy.High,
+        timeInterval: sendLocationInterval,
+        distanceInterval: 0,
+        deferredUpdatesInterval: sendLocationInterval,
+        foregroundService: {
+          notificationTitle: "Tracking location",
+          notificationBody: "Location tracking is active in the background",
+          notificationColor: "#0000FF",
+        },
+        showsBackgroundLocationIndicator: true,
+        pausesUpdatesAutomatically: false,
+      });
+    } catch (trackingError) {
+      console.error("❌ Location tracking error:", trackingError);
+      throw new Error("Failed to start location tracking. Please try again.");
+    }
 
     console.log(`✅ Location tracking started with ${sendLocationInterval}ms interval`);
   } catch (error) {
-    throw new Error("Error starting location tracking. Please try again.");
+    console.error("❌ Error starting track:", error);
+    // Re-throw the error (it should already have a user-friendly message)
+    throw error;
   }
 };
 
