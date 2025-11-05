@@ -150,13 +150,29 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
       await MqttService.connect();
     } catch (mqttError) {
       console.error("❌ MQTT connection error:", mqttError);
-      // Check for common MQTT/network errors
-      if (mqttError.message?.includes("AMQJS") || mqttError.message?.includes("Socket")) {
-        throw new Error("Unable to connect to server. Please check your internet connection and try again.");
-      } else if (mqttError.message?.includes("timeout")) {
-        throw new Error("Connection timeout. Please check your internet connection and try again.");
-      } else {
-        throw new Error("Failed to connect to tracking server. Please check your internet connection.");
+
+      // Parse error message to provide specific feedback
+      const errorMsg = mqttError.message?.toLowerCase() || "";
+
+      // Network/DNS errors - likely internet issue
+      if (errorMsg.includes("network") || errorMsg.includes("dns") || errorMsg.includes("unreachable")) {
+        throw new Error("No internet connection. Please check your network settings and try again.");
+      }
+      // WebSocket/Connection refused - likely server is down
+      else if (errorMsg.includes("websocket") || errorMsg.includes("refused") || errorMsg.includes("econnrefused")) {
+        throw new Error("Unable to reach tracking server. The server may be temporarily unavailable. Please try again later.");
+      }
+      // Timeout errors - server not responding
+      else if (errorMsg.includes("timeout") || errorMsg.includes("timed out")) {
+        throw new Error("Connection timeout. The server is not responding. Please try again later.");
+      }
+      // Socket errors - could be either network or server
+      else if (errorMsg.includes("socket") || errorMsg.includes("amqjs")) {
+        throw new Error("Connection failed. Please check your internet connection or try again later.");
+      }
+      // Generic fallback
+      else {
+        throw new Error(`Connection error: ${mqttError.message || "Please check your internet connection and try again."}`);
       }
     }
 
