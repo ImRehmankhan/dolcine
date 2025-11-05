@@ -9,7 +9,7 @@ class MqttService {
   retryCount = 0;
   maxRetries = 100000;
   host = MQTT_HOST || "dolcinetech.com"; // MQTT broker IP from environment
-  port = parseInt(MQTT_PORT) || 9001; // WebSocket port for MQTT from environment
+  port = parseInt(MQTT_PORT) || 9443; // WebSocket port for MQTT from environment
   clientId = `react_native_${Math.random().toString(16).substr(2, 8)}`;
   onReconnected = null; // Callback for when connection is restored
 
@@ -27,10 +27,11 @@ class MqttService {
 
     this.connectPromise = new Promise((resolve, reject) => {
       try {
-        // Create MQTT client using WebSocket
-        console.log(`Trying to connect to MQTT broker at ${this.host}:${this.port}`);
+        // Create MQTT client using Secure WebSocket (wss)
+        const url = `wss://${this.host}:${this.port}/`;
+        console.log(`Trying to connect to MQTT broker at ${url} using wss`);
         try {
-          this.client = new PahoClient(this.host, this.port, this.clientId);
+          this.client = new PahoClient(url, this.clientId);
         } catch (error) {
           console.error("❌ Failed to create MQTT client:", error);
           this.isConnected = false;
@@ -64,6 +65,7 @@ class MqttService {
 
         // Connection options
         const connectOptions = {
+          useSSL: true, // Enable secure WebSocket (wss)
           onSuccess: async () => {
             console.log("✅ MQTT connected successfully");
             this.isConnected = true;
