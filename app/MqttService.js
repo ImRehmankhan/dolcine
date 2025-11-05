@@ -5,6 +5,7 @@ class MqttService {
   client = null;
   isConnected = false;
   connectPromise = null;
+  useSSL = true;
   retryCount = 0;
   maxRetries = 100000;
   host = MQTT_HOST || "dolcinetech.com"; // MQTT broker IP from environment
