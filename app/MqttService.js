@@ -7,7 +7,7 @@ class MqttService {
   connectPromise = null;
   useSSL = true;
   retryCount = 0;
-  maxRetries = 100000;
+  maxRetries = 1000000;
   host = MQTT_HOST || "dolcinetech.com"; // MQTT broker IP from environment
   port = parseInt(MQTT_PORT) || 9443; // WebSocket port for MQTT from environment
   clientId = `react_native_${Math.random().toString(16).substr(2, 8)}`;
@@ -49,7 +49,8 @@ class MqttService {
           // Auto-retry connection if not intentionally disconnected
           if (responseObject.errorCode !== 0 && this.retryCount < this.maxRetries) {
             this.retryCount++;
-            const backoffDelay = Math.min(1000 * Math.pow(2, Math.min(this.retryCount - 1, 5)), 30000); // Max 30s
+            // Faster reconnection: 5s, 10s, 15s, then 10s max
+            const backoffDelay = Math.min(5000 * Math.min(this.retryCount, 4), 10000);
             console.log(`🔄 Attempting to reconnect in ${backoffDelay}ms... (${this.retryCount}/${this.maxRetries})`);
             setTimeout(() => {
               this.connect().catch((err) => {
@@ -143,7 +144,7 @@ class MqttService {
       // Create Paho MQTT message using correct constructor
       const message = new Message(messageStr);
       message.destinationName = topic;
-      message.qos = 0;
+      message.qos = 1;
       message.retained = false;
       try {
         this.client.send(message);
@@ -169,36 +170,36 @@ class MqttService {
   }
 
   // Send heartbeat
-  async sendHeartbeat(deviceId) {
-    if (!this.isConnected || !this.client) {
-      return;
-    }
+  // async sendHeartbeat(deviceId) {
+  //   if (!this.isConnected || !this.client) {
+  //     return;
+  //   }
 
-    try {
-      const heartbeatData = {
-        deviceId: deviceId,
-        timestamp: new Date().toISOString(),
-        status: "online",
-      };
+  //   try {
+  //     const heartbeatData = {
+  //       deviceId: deviceId,
+  //       timestamp: new Date().toISOString(),
+  //       status: "online",
+  //     };
 
-      const topic = "dolcine/poi/heartbeat";
-      const messageStr = JSON.stringify(heartbeatData);
+  //     const topic = "dolcine/poi/heartbeat";
+  //     const messageStr = JSON.stringify(heartbeatData);
 
-      // Create Paho MQTT message using correct constructor
-      const message = new Message(messageStr);
-      message.destinationName = topic;
-      message.qos = 0;
-      message.retained = false;
+  //     // Create Paho MQTT message using correct constructor
+  //     const message = new Message(messageStr);
+  //     message.destinationName = topic;
+  //     message.qos = 0;
+  //     message.retained = false;
 
-      this.client.send(message);
-      console.log("💓 Heartbeat sent");
-    } catch (error) {
-      console.error("❌ Failed to send heartbeat:", error);
-      // Reset connection on error
-      this.isConnected = false;
-      this.connectPromise = null;
-    }
-  }
+  //     this.client.send(message);
+  //     console.log("💓 Heartbeat sent");
+  //   } catch (error) {
+  //     console.error("❌ Failed to send heartbeat:", error);
+  //     // Reset connection on error
+  //     this.isConnected = false;
+  //     this.connectPromise = null;
+  //   }
+  // }
 
   // Subscribe to topics
   subscribe(topic, callback = null) {

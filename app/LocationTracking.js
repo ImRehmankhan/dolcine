@@ -11,9 +11,11 @@ let locationTimer = null;
 let currentLocation = null;
 let currentPoiId = null;
 let lastSentTimestamp = 0; // Track when we last sent data
+let networkCheckTimer = null; // Timer to periodically check network and send queued data
 var sendLocationInterval = parseInt(SEND_LOCATION_INTERVAL) || 15000;
 sendLocationInterval = 15000;
 const LOCATION_TASK_NAME = "background-location-task";
+const NETWORK_CHECK_INTERVAL = 15000; // Check network every 15 seconds in background
 
 TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
   if (error) {
@@ -28,6 +30,20 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
 
     if (location) {
       currentLocation = location;
+
+      // Try to ensure MQTT is connected (will reconnect if disconnected)
+      try {
+        if (!MqttService.isConnected) {
+          console.log("🔄 MQTT not connected in background, attempting reconnection...");
+          await MqttService.connect();
+          // If reconnected, send any queued data
+          if (MqttService.isConnected) {
+            await sendQueuedData();
+          }
+        }
+      } catch (error) {
+        console.log("⚠️ MQTT reconnection failed in background:", error.message);
+      }
 
       // Prevent duplicate sends - ensure minimum interval between sends
       const now = Date.now();
@@ -126,6 +142,50 @@ const sendQueuedData = async () => {
   }
 };
 
+// Periodically check network and attempt to send queued data
+const startNetworkCheck = () => {
+  if (networkCheckTimer) {
+    clearInterval(networkCheckTimer);
+  }
+
+  networkCheckTimer = setInterval(async () => {
+    try {
+      // Check if we have queued locations
+      const queuedLocations = await StorageService.getQueuedLocations();
+      if (queuedLocations?.length > 0) {
+        console.log(`🔍 Found ${queuedLocations.length} queued locations, checking network...`);
+
+        // Try to reconnect if not connected
+        if (!MqttService.isConnected) {
+          try {
+            await MqttService.connect();
+          } catch (error) {
+            console.log("⚠️ Network check: MQTT connection failed, will retry later");
+            return;
+          }
+        }
+
+        // If connected, send queued data
+        if (MqttService.isConnected) {
+          await sendQueuedData();
+        }
+      }
+    } catch (error) {
+      console.error("Error in network check:", error);
+    }
+  }, NETWORK_CHECK_INTERVAL);
+
+  console.log(`🔍 Network check started (every ${NETWORK_CHECK_INTERVAL}ms)`);
+};
+
+const stopNetworkCheck = () => {
+  if (networkCheckTimer) {
+    clearInterval(networkCheckTimer);
+    networkCheckTimer = null;
+    console.log("🔍 Network check stopped");
+  }
+};
+
 export const startTrack = async (poiId = null, deviceId = "user_device_12345") => {
   try {
     // Get POI ID from storage if not provided
@@ -210,6 +270,9 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
       throw new Error("Failed to start location tracking. Please try again.");
     }
 
+    // Start periodic network check to handle reconnection in background
+    startNetworkCheck();
+
     console.log(`✅ Location tracking started with ${sendLocationInterval}ms interval`);
   } catch (error) {
     console.error("❌ Error starting track:", error);
@@ -241,6 +304,9 @@ export const stopTrack = async () => {
       clearInterval(locationTimer);
       locationTimer = null;
     }
+
+    // Stop network check
+    stopNetworkCheck();
 
     MqttService.onReconnected = null; // Clear the callback
     MqttService.disconnect();
