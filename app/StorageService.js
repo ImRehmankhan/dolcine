@@ -204,6 +204,59 @@ class StorageService {
       console.error("❌ Failed to clear queued locations:", error);
     }
   }
+
+  /**
+   * Log location data sent to MQTT for debugging purposes
+   * @param {object} locationData - The location data that was sent
+   * @param {boolean} success - Whether the send was successful
+   * @returns {Promise<void>}
+   */
+  async logLocationSent(locationData, success = true) {
+    console.log(locationData.status);
+    try {
+      const logEntry = {
+        log_time: new Date().toISOString(),
+        success,
+        timestamp: locationData.timestamp,
+        status: locationData.status,
+      };
+
+      // Retrieve existing logs
+      const existingLogs = JSON.parse(await AsyncStorage.getItem("@dolcine_location_logs")) || [];
+
+      // Add new log entry
+      existingLogs.push(logEntry);
+
+      await AsyncStorage.setItem("@dolcine_location_logs", JSON.stringify(existingLogs));
+    } catch (error) {
+      console.error("❌ Failed to log location data:", error);
+    }
+  }
+
+  /**
+   * Log when data is prepared before being sent to MQTT
+   * @param {string} timestamp - The timestamp of the location data being prepared
+   * @returns {Promise<void>}
+   */
+  async logBeforeMqtt(timestamp, status) {
+    try {
+      const logEntry = {
+        log_time: new Date().toISOString(),
+        timestamp,
+        status,
+      };
+
+      // Retrieve existing logs
+      const existingLogs = JSON.parse(await AsyncStorage.getItem("@dolcine_before_mqtt_logs")) || [];
+
+      // Add new log entry
+      existingLogs.push(logEntry);
+
+      await AsyncStorage.setItem("@dolcine_before_mqtt_logs", JSON.stringify(existingLogs));
+    } catch (error) {
+      console.error("❌ Failed to log before MQTT:", error);
+    }
+  }
 }
 
 export default new StorageService();

@@ -1,5 +1,6 @@
 import { MQTT_HOST, MQTT_PORT } from "@env";
 import { Message, Client as PahoClient } from "paho-mqtt";
+import StorageService from "./StorageService";
 
 class MqttService {
   client = null;
@@ -146,11 +147,18 @@ class MqttService {
       message.destinationName = topic;
       message.qos = 1;
       message.retained = false;
+
+      let sendSuccess = false;
       try {
         this.client.send(message);
+        sendSuccess = true;
       } catch (e) {
-        alert("Error sending location data via MQTT:", e);
+        console.error("Error sending location data via MQTT:", e);
+        sendSuccess = false;
       }
+
+      // Log the location data send attempt
+      await StorageService.logLocationSent(locationData, sendSuccess);
 
       const now = new Date();
       const formattedTime = now.toLocaleTimeString([], {
@@ -163,6 +171,23 @@ class MqttService {
       console.log(`📡 [${formattedTime}.${milliseconds}] Location data sent to MQTT`);
     } catch (error) {
       console.error("❌ Failed to send location data:", error);
+
+      // Log the failed attempt
+      try {
+        await StorageService.logLocationSent(
+          {
+            poiId,
+            latitude,
+            longitude,
+            additionalData,
+            error: error.message,
+          },
+          false
+        );
+      } catch (logError) {
+        console.error("Failed to log error:", logError);
+      }
+
       // Reset connection on error
       this.isConnected = false;
       this.connectPromise = null;

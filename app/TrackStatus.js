@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useState } from "react";
 import { Image, SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import Animated, { FadeIn, SlideInRight } from "react-native-reanimated";
+import DebugPanel from "./DebugPanel";
 import { Colors } from "./globalStyles";
 import { isTrackingActive, startTrack, stopTrack } from "./LocationTracking";
 
@@ -100,12 +101,10 @@ const TrackStatus = ({ isTrack = false, poiId, onLogout }) => {
             <Ionicons name={track ? "stop-circle" : "play"} size={20} color={Colors.white} style={styles.buttonIcon} />
           </TouchableOpacity>
         </View>
-
         <View style={styles.securityNote}>
           <Ionicons name="lock-closed" size={16} color={Colors.text} style={styles.securityIcon} />
           <Text style={styles.securityText}>Data is encrypted and secured following industry standards</Text>
         </View>
-
         <Animated.View entering={FadeIn.duration(800).delay(300)} style={styles.infoCard}>
           <View style={styles.infoHeader}>
             <Text style={styles.infoTitle}>📍 Why Dolcine needs your location:</Text>
@@ -119,6 +118,7 @@ const TrackStatus = ({ isTrack = false, poiId, onLogout }) => {
             closed.
           </Text>
         </Animated.View>
+        <DebugPanel deviceId={deviceId} trackingActive={track} />
       </Animated.View>
     </SafeAreaView>
   );

@@ -94,6 +94,9 @@ const sendCurrentLocationData = async (location = currentLocation) => {
       carrier: carrierName || "Unknown",
     };
 
+    // Log before sending to MQTT
+    await StorageService.logBeforeMqtt(new Date().toISOString(), "Online");
+
     await MqttService.sendLocationData(currentPoiId, location.coords.latitude, location.coords.longitude, locationData);
   } catch (error) {
     console.error("Error sending location data:", error);
@@ -115,6 +118,10 @@ const handleLocationUpdate = async (location) => {
       const batteryLevel = await Battery.getBatteryLevelAsync();
       const batteryPercentage = Math.round(batteryLevel * 100);
       const carrierName = await Cellular.getCarrierNameAsync();
+
+      // Log before saving offline data
+      await StorageService.logBeforeMqtt(new Date().toISOString(), "Offline");
+
       await StorageService.saveQueuedLocation({
         lat: location.coords.latitude,
         lng: location.coords.longitude,
@@ -260,7 +267,7 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
         foregroundService: {
           notificationTitle: "Tracking location",
           notificationBody: "Location tracking is active in the background",
-          notificationColor: "#0000FF",
+          notificationColor: "#002F6C",
         },
         showsBackgroundLocationIndicator: true,
         pausesUpdatesAutomatically: false,
