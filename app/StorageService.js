@@ -257,6 +257,25 @@ class StorageService {
       console.error("❌ Failed to log before MQTT:", error);
     }
   }
+
+  async logOnUpdateLocation(timestamp) {
+    try {
+      const logEntry = {
+        log_time: new Date().toISOString(),
+        timestamp,
+      };
+
+      // Retrieve existing logs
+      const existingLogs = JSON.parse(await AsyncStorage.getItem("@dolcine_on_update_location_logs")) || [];
+
+      // Add new log entry
+      existingLogs.push(logEntry);
+
+      await AsyncStorage.setItem("@dolcine_on_update_location_logs", JSON.stringify(existingLogs));
+    } catch (error) {
+      console.error("❌ Failed to log before MQTT:", error);
+    }
+  }
 }
 
 export default new StorageService();

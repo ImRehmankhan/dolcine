@@ -24,6 +24,7 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }) => {
   }
 
   if (data) {
+    await StorageService.logOnUpdateLocation(new Date().toISOString());
     const { locations } = data;
     // iOS might send multiple locations in a batch - only process the most recent one
     const location = locations[locations.length - 1]; // Use last location (most recent)
@@ -260,10 +261,9 @@ export const startTrack = async (poiId = null, deviceId = "user_device_12345") =
     // Start location tracking
     try {
       await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
-        accuracy: Location.Accuracy.High,
+        accuracy: Location.Accuracy.Highest,
         timeInterval: sendLocationInterval,
         distanceInterval: 0,
-        deferredUpdatesInterval: sendLocationInterval,
         foregroundService: {
           notificationTitle: "Tracking location",
           notificationBody: "Location tracking is active in the background",
