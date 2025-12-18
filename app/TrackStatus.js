@@ -44,8 +44,6 @@ const TrackStatus = ({ isTrack = false, poiId, onLogout }) => {
           "Please enable location permissions for Dolcine from your device settings. Make sure to allow location access 'All the time' for background tracking.";
       } else if (error.message?.includes("POI ID")) {
         errorMessage += "POI ID is missing. Please log out and log in again.";
-      } else if (error.message?.includes("network") || error.message?.includes("MQTT")) {
-        errorMessage += "Unable to connect to the server. Please check your internet connection and try again.";
       } else {
         errorMessage += error.message || "An unexpected error occurred. Please try again.";
       }
