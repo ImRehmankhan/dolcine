@@ -4,8 +4,8 @@ import { Dimensions, Image, ImageBackground, StatusBar, StyleSheet, Text, View }
 import Animated, { FadeIn, ZoomIn, ZoomOut } from "react-native-reanimated";
 import { Colors } from "./globalStyles";
 import LoginScreen from "./LoginScreen";
+import MainApp from "./MainApp";
 import StorageService from "./StorageService";
-import TrackStatus from "./TrackStatus";
 
 const { width, height } = Dimensions.get("window");
 
@@ -87,8 +87,7 @@ export default function App() {
   // Show main app if logged in
   return (
     <Animated.View entering={FadeIn.duration(300)} style={{ flex: 1 }}>
-      <StatusBar backgroundColor={Colors.background} barStyle="dark-content" />
-      <TrackStatus isTrack={false} poiId={currentPoiId} onLogout={handleLogout} />
+      <MainApp poiId={currentPoiId} onLogout={handleLogout} />
     </Animated.View>
   );
 }

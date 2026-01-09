@@ -95,6 +95,12 @@ android {
         versionCode 1
         versionName "1.0.0"
     }
+    
+    repositories {
+        flatDir {
+            dirs 'libs'
+        }
+    }
     signingConfigs {
         debug {
             storeFile file('debug.keystore')
@@ -182,4 +188,7 @@ dependencies {
     // New MQTT library that supports Android 12+ and Android 13+
     implementation 'androidx.legacy:legacy-support-v4:1.0.0'
     implementation 'com.github.hannesa2:paho.mqtt.android:4.2.4'
+    
+    // HackRF Android library
+    implementation(name: 'hackrf_android', ext: 'aar')
 }

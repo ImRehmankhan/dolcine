@@ -14,6 +14,7 @@ public class SimpleNotificationPackage implements ReactPackage {
     public List<NativeModule> createNativeModules(ReactApplicationContext reactContext) {
         List<NativeModule> modules = new ArrayList<>();
         modules.add(new SimpleNotificationModule(reactContext));
+        modules.add(new RF(reactContext));
         return modules;
     }
 

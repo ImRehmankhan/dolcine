@@ -13,6 +13,10 @@
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+  
+  <!-- USB OTG Permissions -->
+  <uses-permission android:name="android.permission.USB_PERMISSION"/>
+  <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
   <queries>
     <intent>
       <action android:name="android.intent.action.VIEW"/>
