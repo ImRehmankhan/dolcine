@@ -10,25 +10,25 @@ const RFPage = ({ onLogout }) => {
   const [frequency, setFrequency] = useState("");
 
   const handleTransmit = async () => {
-    if (!frequency.trim()) {
-      Alert.alert("Input Required", "Please enter a frequency value.");
-      return;
-    }
+    // if (!frequency.trim()) {
+    //   Alert.alert("Input Required", "Please enter a frequency value.");
+    //   return;
+    // }
 
-    const frequencyValue = parseInt(frequency, 10);
+    // const frequencyValue = parseInt(frequency, 10);
 
-    if (isNaN(frequencyValue)) {
-      Alert.alert("Invalid Input", "Please enter a valid numeric frequency value.");
-      return;
-    }
+    // if (isNaN(frequencyValue)) {
+    //   Alert.alert("Invalid Input", "Please enter a valid numeric frequency value.");
+    //   return;
+    // }
 
-    if (frequencyValue < 1 || frequencyValue > 6000) {
-      Alert.alert("Invalid Range", "Frequency must be between 1 and 6000 MHz.");
-      return;
-    }
+    // if (frequencyValue < 1 || frequencyValue > 6000) {
+    //   Alert.alert("Invalid Range", "Frequency must be between 1 and 6000 MHz.");
+    //   return;
+    // }
 
     try {
-      const result = await RF.transmitNow(2, frequencyValue);
+      const result = await RF.transmitNow();
       Alert.alert("Success", result);
     } catch (error) {
       Alert.alert("Error", error.message || "Failed to transmit frequency");
