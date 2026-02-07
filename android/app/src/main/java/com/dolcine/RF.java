@@ -33,10 +33,11 @@ public class RF extends ReactContextBaseJavaModule implements HackrfCallbackInte
     private final ReactApplicationContext reactContext;
     private UsbManager usbManager;
     private PendingIntent permissionIntent;
-    private Hackrf hackrf;
+    private volatile Hackrf hackrf;
     private SimpleLogger logger;
     
-    private Promise pendingPromise; // Store promise to resolve after permission/init
+    private volatile boolean isTransmitting = false;
+    private Promise pendingPromise;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
@@ -48,10 +49,7 @@ public class RF extends ReactContextBaseJavaModule implements HackrfCallbackInte
                         initializeHackRF();
                     } else {
                         logger.log("ERROR: USB Permission denied");
-                        if (pendingPromise != null) {
-                            pendingPromise.reject("PERMISSION_DENIED", "User denied USB permission");
-                            pendingPromise = null;
-                        }
+                        resolvePending(false, "PERMISSION_DENIED", "User denied USB permission");
                     }
                 }
             }
@@ -82,18 +80,13 @@ public class RF extends ReactContextBaseJavaModule implements HackrfCallbackInte
     public String getName() {
         return "RF";
     }
-    
+
     @Override
     public void onHackrfReady(Hackrf hackrf) {
         logger.log("HackRF is ready!");
         synchronized (this) {
             this.hackrf = hackrf;
-            // If we have a pending transmission waiting for initialization, trigger it now
-            if (pendingPromise != null) {
-                logger.log("Executing pending transmission...");
-                executeTransmission(pendingPromise);
-                pendingPromise = null;
-            }
+            resolvePending(true, null, null);
         }
     }
     
@@ -102,13 +95,10 @@ public class RF extends ReactContextBaseJavaModule implements HackrfCallbackInte
         logger.log("ERROR: HackRF error: " + message);
         synchronized (this) {
             this.hackrf = null;
-            if (pendingPromise != null) {
-                pendingPromise.reject("HACKRF_ERROR", message);
-                pendingPromise = null;
-            }
+            resolvePending(false, "HACKRF_ERROR", message);
+            isTransmitting = false; // Reset flag just in case
         }
     }
-    
     
     // Returns true if permission request was sent, false if already ready or no device
     public boolean requestUSBPermissionOrInit() {
@@ -136,38 +126,34 @@ public class RF extends ReactContextBaseJavaModule implements HackrfCallbackInte
                 }
             }
             logger.log("NO_DEVICE: HackRF not found.");
-            if (pendingPromise != null) {
-                pendingPromise.reject("NO_DEVICE", "HackRF device not found");
-                pendingPromise = null;
-            }
+            resolvePending(false, "NO_DEVICE", "HackRF device not found");
         } catch (Exception e) {
             logger.log("ERROR: USB error: " + e.getMessage());
-            if (pendingPromise != null) {
-                pendingPromise.reject("USB_ERROR", e.getMessage());
-                pendingPromise = null;
-            }
+            resolvePending(false, "USB_ERROR", e.getMessage());
         }
         return false;
     }
-
+    
+    
     @ReactMethod
     public void transmitNow(Promise promise) {
         synchronized (this) {
+            if (isTransmitting) {
+                promise.reject("BUSY", "Transmission already in progress");
+                return;
+            }
+
             if (this.hackrf != null) {
                 // Ready to go
                 executeTransmission(promise);
             } else {
                 // Need init or permission
                 if (pendingPromise != null) {
-                    promise.reject("BUSY", "Another operation is pending");
+                    promise.reject("BUSY", "Another setup operation is pending");
                     return;
                 }
                 this.pendingPromise = promise;
-                boolean isWaiting = requestUSBPermissionOrInit();
-                
-                // If we are not waiting (e.g., error occurred or device not found inside the method),
-                // the promise is already rejected inside requestUSBPermissionOrInit
-                // EXCEPT if it returned false but hackrf is supposedly null (shouldn't happen due to logic above)
+                requestUSBPermissionOrInit();
             }
         }
     }
@@ -179,88 +165,129 @@ public class RF extends ReactContextBaseJavaModule implements HackrfCallbackInte
                 hackrf.stop();
                 hackrf = null;
             }
-            reactContext.unregisterReceiver(usbReceiver);
+            try {
+                reactContext.unregisterReceiver(usbReceiver);
+            } catch (IllegalArgumentException e) {
+                // Receiver not registered
+            }
         } catch (Exception e) {
             logger.log("ERROR: Error during cleanup: " + e.getMessage());
+        }
+    }
+
+    private void resolvePending(boolean success, String code, String message) {
+        if (pendingPromise != null) {
+            if (success) {
+                // If we were waiting to transmit, do it now
+                executeTransmission(pendingPromise);
+            } else {
+                pendingPromise.reject(code, message);
+            }
+            pendingPromise = null;
         }
     }
 
 
     
     private void executeTransmission(Promise promise) {
+        if (isTransmitting) {
+            promise.reject("BUSY", "Transmission already in progress");
+            return;
+        }
+        isTransmitting = true;
+
         new Thread(() -> {
             try {
                 if (hackrf == null) {
+                    isTransmitting = false;
                     promise.reject("HACKRF_NOT_READY", "HackRF became unavailable.");
                     return;
                 }
                 doTransmit();
-                promise.resolve("TX done");
+                isTransmitting = false;
+                promise.resolve("Transmission Completed");
             } catch (Exception e) {
+                isTransmitting = false;
                 logger.log("ERROR: Transmission failed: " + e.getMessage());
                 promise.reject("TX_ERROR", e.getMessage());
-            }
+            } 
         }).start();
     }   
     
 
     private void doTransmit() throws HackrfUsbException {
-        // VERY common test frequency (ISM band)
+        // Frequency constant, can be passed as argument later
         long frequencyHz = 915_000_000L;
         int sampleRate = 2_000_000;       
+        long durationMs = 2000;
 
-        logger.log("Starting transmission at " + (frequencyHz / 1_000_000) + " MHz");
+        logger.log("Starting transmission at " + (frequencyHz / 1_000_000) + " MHz for " + durationMs + "ms");
 
         // Configure HackRF
-        hackrf.setSampleRate(sampleRate, 1); // 1 = minimal gain on amp? No, 1 is denominator usually or LNA. API specific.
+        hackrf.setSampleRate(sampleRate, 1); 
         hackrf.setFrequency(frequencyHz);
         hackrf.setBasebandFilterBandwidth(
                 Hackrf.computeBasebandFilterBandwidth((int)(0.75 * sampleRate))
         );
-        hackrf.setTxVGAGain(30);   // noticeable power
-        hackrf.setAmp(true);      // IMPORTANT for testing
+        hackrf.setTxVGAGain(30);   
+        hackrf.setAmp(true);     
 
         // Start TX
         ArrayBlockingQueue<byte[]> txQueue = hackrf.startTX();
+        
+        if (txQueue == null) {
+            throw new HackrfUsbException("Failed to start transmission: TX Queue is null");
+        }
+
         int packetSize = hackrf.getPacketSize();
 
         logger.log("TX started, packet size: " + packetSize);
 
-        // Constant I/Q = strong carrier / DC spike
+        // Constant I/Q
         byte[] buffer = new byte[packetSize];
         for (int i = 0; i < packetSize; i += 2) {
             buffer[i]     = (byte) 127; // I
             buffer[i + 1] = (byte) 0;   // Q
         }
 
-        long endTime = System.currentTimeMillis() + 2000;
+        long endTime = System.currentTimeMillis() + durationMs;
 
         try {
-            while (System.currentTimeMillis() < endTime) {
-                // Clone buffer efficiently to avoid accidental shared state issues with the library
-                // even though for constant data it typically wouldn't matter.
-                txQueue.put(buffer.clone());
+            while (System.currentTimeMillis() < endTime && hackrf != null) {
+                // Use offer with timeout to prevent blocking indefinitely if device stalls
+                boolean result = txQueue.offer(buffer.clone(), 100, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (!result) {
+                    // Queue full for > 100ms? Device might be stuck or slow.
+                    // Check time again or continue.
+                    if (System.currentTimeMillis() >= endTime) break;
+                }
             }
         } catch (InterruptedException e) {
             logger.log("ERROR: Transmission interrupted: " + e.getMessage());
             Thread.currentThread().interrupt();
         } finally {
-            hackrf.stop();
+            if (hackrf != null) {
+                try {
+                    hackrf.stop();
+                } catch (Exception e) {
+                    logger.log("ERROR: Failed to stop HackRF: " + e.getMessage());
+                }
+            }
+            // Force null to ensure clean re-initialization next time
+            synchronized (RF.this) {
+                hackrf = null;
+            }
             logger.log("Transmission stopped");
         }
     }
 
     private void initializeHackRF() {
         // Use the static initHackrf method which handles permissions and initialization
-        boolean success = Hackrf.initHackrf(reactContext, this, 50); // queue size of 50
+        // Reduced queue size slightly to keep latency low
+        boolean success = Hackrf.initHackrf(reactContext, this, 32); 
         if (!success) {
             logger.log("ERROR: Failed to initialize HackRF");
-            synchronized (this) {
-                if (pendingPromise != null) {
-                    pendingPromise.reject("INIT_ERROR", "Failed to initialize HackRF device");
-                    pendingPromise = null;
-                }
-            }
+            resolvePending(false, "INIT_ERROR", "Failed to initialize HackRF device");
         }
     }   
     

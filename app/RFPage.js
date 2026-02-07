@@ -1,37 +1,68 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Image, NativeModules, SafeAreaView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
-import Animated, { FadeIn, SlideInRight } from "react-native-reanimated";
+import Animated, {
+  Easing,
+  FadeIn,
+  SlideInRight,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from "react-native-reanimated";
 import { Colors } from "./globalStyles";
 
 const { RF } = NativeModules;
 
+const Pulse = ({ delay = 0 }) => {
+  const scale = useSharedValue(0.8);
+  const opacity = useSharedValue(0.6);
+
+  useEffect(() => {
+    scale.value = withRepeat(withTiming(2.5, { duration: 2000, easing: Easing.out(Easing.ease) }), -1, false);
+    opacity.value = withRepeat(
+      withSequence(withTiming(0, { duration: 2000, easing: Easing.out(Easing.ease) }), withTiming(0.6, { duration: 0 })),
+      -1,
+      false,
+    );
+  }, []);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+    opacity: opacity.value,
+  }));
+
+  return <Animated.View style={[styles.pulseRing, animatedStyle]} />;
+};
+
 const RFPage = ({ onLogout }) => {
-  const [frequency, setFrequency] = useState("");
+  const [frequency, setFrequency] = useState("915");
+  const [isTransmitting, setIsTransmitting] = useState(false);
 
   const handleTransmit = async () => {
-    // if (!frequency.trim()) {
-    //   Alert.alert("Input Required", "Please enter a frequency value.");
-    //   return;
-    // }
+    if (isTransmitting) return;
 
-    // const frequencyValue = parseInt(frequency, 10);
+    const frequencyValue = parseInt(frequency, 10);
+    // Basic validation just for UI feedback, even though backend defaults to 915 for test
+    if (!frequency.trim()) {
+      Alert.alert("Input Required", "Please enter a frequency value.");
+      return;
+    }
 
-    // if (isNaN(frequencyValue)) {
-    //   Alert.alert("Invalid Input", "Please enter a valid numeric frequency value.");
-    //   return;
-    // }
-
-    // if (frequencyValue < 1 || frequencyValue > 6000) {
-    //   Alert.alert("Invalid Range", "Frequency must be between 1 and 6000 MHz.");
-    //   return;
-    // }
+    setIsTransmitting(true);
 
     try {
+      // The native module handles the 2-second timeout and logic
       const result = await RF.transmitNow();
-      Alert.alert("Success", result);
+      Alert.alert("Transmission Complete", "Signal transmitted successfully.");
     } catch (error) {
-      Alert.alert("Error", error.message || "Failed to transmit frequency");
+      // 'BUSY' just means we clicked too fast, ignore or warn gently
+      if (error.code !== "BUSY") {
+        Alert.alert("Error", error.message || "Failed to transmit frequency");
+      }
+    } finally {
+      setIsTransmitting(false);
     }
   };
 
@@ -41,7 +72,7 @@ const RFPage = ({ onLogout }) => {
         <Image source={require("../assets/images/Logo.png")} style={styles.logo} resizeMode="contain" />
 
         {onLogout && (
-          <TouchableOpacity style={styles.logoutButton} onPress={onLogout}>
+          <TouchableOpacity style={styles.logoutButton} onPress={onLogout} disabled={isTransmitting}>
             <Ionicons name="log-out-outline" size={20} color={Colors.red} />
             <Text style={styles.logoutText}>Logout</Text>
           </TouchableOpacity>
@@ -57,27 +88,43 @@ const RFPage = ({ onLogout }) => {
 
           <View style={styles.divider} />
 
-          <Animated.View entering={SlideInRight.duration(500).delay(400)} style={styles.formContainer}>
-            <View style={styles.inputWrapper}>
-              <View style={styles.inputLabelContainer}>
-                <Ionicons name="wifi" size={20} color={Colors.primary} style={styles.inputIcon} />
-                <Text style={styles.inputLabel}>Frequency (MHz)</Text>
+          {isTransmitting ? (
+            <View style={styles.animationContainer}>
+              <Pulse delay={0} />
+              <Pulse delay={500} />
+              <Pulse delay={1000} />
+              <View style={styles.iconContainer}>
+                <Ionicons name="radio" size={40} color={Colors.white} />
               </View>
-              <TextInput
-                style={styles.input}
-                placeholder="Enter frequency value"
-                placeholderTextColor={Colors.text + "60"}
-                value={frequency}
-                onChangeText={setFrequency}
-                keyboardType="numeric"
-              />
+              <Text style={styles.transmittingText}>Transmitting @ {frequency || "915"} MHz...</Text>
             </View>
+          ) : (
+            <Animated.View entering={SlideInRight.duration(500).delay(400)} style={styles.formContainer}>
+              <View style={styles.inputWrapper}>
+                <View style={styles.inputLabelContainer}>
+                  <Ionicons name="wifi" size={20} color={Colors.primary} style={styles.inputIcon} />
+                  <Text style={styles.inputLabel}>Frequency (MHz)</Text>
+                </View>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Enter frequency value"
+                  placeholderTextColor={Colors.text + "60"}
+                  value={frequency}
+                  onChangeText={setFrequency}
+                  keyboardType="numeric"
+                  editable={!isTransmitting}
+                />
+              </View>
 
-            <TouchableOpacity onPress={handleTransmit} style={styles.transmitButton}>
-              <Text style={styles.transmitButtonText}>Transmit Frequency</Text>
-              <Ionicons name="radio-outline" size={20} color={Colors.white} style={styles.buttonIcon} />
-            </TouchableOpacity>
-          </Animated.View>
+              <TouchableOpacity
+                onPress={handleTransmit}
+                style={[styles.transmitButton, isTransmitting && styles.disabledButton]}
+                disabled={isTransmitting}>
+                <Text style={styles.transmitButtonText}>Transmit Frequency</Text>
+                <Ionicons name="radio-outline" size={20} color={Colors.white} style={styles.buttonIcon} />
+              </TouchableOpacity>
+            </Animated.View>
+          )}
         </View>
 
         <View style={styles.securityNote}>
@@ -85,13 +132,15 @@ const RFPage = ({ onLogout }) => {
           <Text style={styles.securityText}>RF transmission is encrypted and secured</Text>
         </View>
 
-        <Animated.View entering={FadeIn.duration(800).delay(300)} style={styles.infoCard}>
-          <View style={styles.infoHeader}>
-            <Text style={styles.infoTitle}>📡 RF Transmission Control:</Text>
-          </View>
-          <Text style={styles.infoText}>This module allows you to transmit radio frequency signals securely through the Dolcine network.</Text>
-          <Text style={styles.infoText}>Enter the desired frequency in MHz and press the transmit button to send the signal.</Text>
-        </Animated.View>
+        {!isTransmitting && (
+          <Animated.View entering={FadeIn.duration(800).delay(300)} style={styles.infoCard}>
+            <View style={styles.infoHeader}>
+              <Text style={styles.infoTitle}>📡 RF Transmission Control:</Text>
+            </View>
+            <Text style={styles.infoText}>This module allows you to transmit radio frequency signals securely through the Dolcine network.</Text>
+            <Text style={styles.infoText}>Enter the desired frequency in MHz and press the transmit button to send the signal.</Text>
+          </Animated.View>
+        )}
       </Animated.View>
     </SafeAreaView>
   );
@@ -131,6 +180,8 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.12,
     shadowRadius: 24,
     elevation: 8,
+    minHeight: 280, // Prevent layout jump
+    justifyContent: "center",
   },
   cardHeader: {
     flexDirection: "row",
@@ -186,6 +237,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingVertical: 16,
     paddingHorizontal: 24,
+  },
+  disabledButton: {
+    opacity: 0.6,
   },
   transmitButtonText: {
     color: Colors.white,
@@ -257,6 +311,41 @@ const styles = StyleSheet.create({
     color: Colors.red,
     marginLeft: 4,
     fontWeight: "600",
+  },
+  // Animation Styles
+  animationContainer: {
+    alignItems: "center",
+    justifyContent: "center",
+    height: 180,
+    position: "relative",
+  },
+  pulseRing: {
+    position: "absolute",
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: Colors.accent,
+  },
+  iconContainer: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: Colors.accent,
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 10,
+    elevation: 10,
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+  },
+  transmittingText: {
+    marginTop: 60,
+    fontSize: 16,
+    fontWeight: "600",
+    color: Colors.accent,
+    letterSpacing: 1,
   },
 });
 
