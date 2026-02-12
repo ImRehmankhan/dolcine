@@ -250,17 +250,15 @@ public class RF extends ReactContextBaseJavaModule implements HackrfCallbackInte
             buffer[i + 1] = (byte) 0;   // Q
         }
 
-        long endTime = System.currentTimeMillis() + durationMs;
-
         try {
+            int prefillCount = txQueue.remainingCapacity();
+            for (int i = 0; i < prefillCount; i++) {
+                txQueue.put(buffer.clone());
+            }
+
+            long endTime = System.currentTimeMillis() + durationMs;
             while (System.currentTimeMillis() < endTime && hackrf != null) {
-                // Use offer with timeout to prevent blocking indefinitely if device stalls
-                boolean result = txQueue.offer(buffer.clone(), 100, java.util.concurrent.TimeUnit.MILLISECONDS);
-                if (!result) {
-                    // Queue full for > 100ms? Device might be stuck or slow.
-                    // Check time again or continue.
-                    if (System.currentTimeMillis() >= endTime) break;
-                }
+                txQueue.put(buffer.clone());
             }
         } catch (InterruptedException e) {
             logger.log("ERROR: Transmission interrupted: " + e.getMessage());
@@ -272,10 +270,6 @@ public class RF extends ReactContextBaseJavaModule implements HackrfCallbackInte
                 } catch (Exception e) {
                     logger.log("ERROR: Failed to stop HackRF: " + e.getMessage());
                 }
-            }
-            // Force null to ensure clean re-initialization next time
-            synchronized (RF.this) {
-                hackrf = null;
             }
             logger.log("Transmission stopped");
         }
