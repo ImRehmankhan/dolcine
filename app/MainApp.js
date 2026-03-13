@@ -5,6 +5,7 @@ import BottomBar from "./BottomBar";
 import { Colors } from "./globalStyles";
 import RFPage from "./RFPage";
 import TrackStatus from "./TrackStatus";
+import RTLSDRPage from "./RTLSDRPage";
 
 const MainApp = ({ poiId, onLogout }) => {
   const [activeTab, setActiveTab] = useState("tracking");
@@ -17,7 +18,13 @@ const MainApp = ({ poiId, onLogout }) => {
     <View style={styles.container}>
       <StatusBar backgroundColor={Colors.background} barStyle="dark-content" />
       <Animated.View entering={FadeIn.duration(300)} style={styles.content}>
-        {activeTab === "tracking" ? <TrackStatus isTrack={false} poiId={poiId} onLogout={onLogout} /> : <RFPage onLogout={onLogout} />}
+        {activeTab === "tracking" ? (
+          <TrackStatus isTrack={false} poiId={poiId} onLogout={onLogout} />
+        ) : activeTab === "rf" ? (
+          <RFPage onLogout={onLogout} />
+        ) : (
+          <RTLSDRPage />
+        )}
       </Animated.View>
       <BottomBar activeTab={activeTab} onTabChange={handleTabChange} />
     </View>

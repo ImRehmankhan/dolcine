@@ -20,6 +20,12 @@ const BottomBar = ({ activeTab, onTabChange }) => {
         <Text style={[styles.tabText, activeTab === "rf" && styles.activeTabText]}>RF</Text>
         {activeTab === "rf" && <View style={[styles.activeIndicator, { backgroundColor: Colors.accent }]} />}
       </TouchableOpacity>
+
+      <TouchableOpacity style={[styles.tab, activeTab === "rtlsdr" && styles.activeTab]} onPress={() => onTabChange("rtlsdr")}>
+        <Ionicons name={activeTab === "rtlsdr" ? "radio" : "radio-outline"} size={24} color={activeTab === "rtlsdr" ? "#667eea" : Colors.text} />
+        <Text style={[styles.tabText, activeTab === "rtlsdr" && styles.activeTabText]}>SDR</Text>
+        {activeTab === "rtlsdr" && <View style={[styles.activeIndicator, { backgroundColor: "#667eea" }]} />}
+      </TouchableOpacity>
     </View>
   );
 };

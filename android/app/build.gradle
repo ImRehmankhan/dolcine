@@ -191,4 +191,7 @@ dependencies {
     
     // HackRF Android library
     implementation(name: 'hackrf_android', ext: 'aar')
+    
+    // RTL-SDR Android library
+    implementation(name: 'rtl-sdr', ext: 'aar')
 }
