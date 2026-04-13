@@ -71,22 +71,47 @@ public class RTLSDRModule extends ReactContextBaseJavaModule {
 
             if (ACTION_USB_PERMISSION.equals(action)) {
                 synchronized (this) {
-                    UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                    UsbDevice device;
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
+                    } else {
+                        device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                    }
+                    
                     if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                        logger.log("[PERMISSION] USB permission GRANTED for: " + (device != null ? device.getDeviceName() : "unknown"));
                         onDevicePermissionGranted(device);
                     } else {
-                        logger.log("Permission denied for device: " + device);
-                        sendEvent("onPermissionDenied", device.getDeviceName());
+                        logger.log("[PERMISSION] Permission DENIED for device: " + (device != null ? device.getDeviceName() : "unknown"));
+                        if (device != null) {
+                            sendEvent("onPermissionDenied", device.getDeviceName());
+                        }
                     }
                 }
             } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
-                UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                logger.log("USB Device attached: " + device.getDeviceName());
-                sendEvent("onDeviceAttached", device.getDeviceName());
+                UsbDevice device;
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
+                } else {
+                    device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                }
+                
+                if (device != null) {
+                    logger.log("USB Device attached: " + device.getDeviceName());
+                    sendEvent("onDeviceAttached", device.getDeviceName());
+                }
             } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
-                UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                logger.log("USB Device detached: " + device.getDeviceName());
-                sendEvent("onDeviceDetached", device.getDeviceName());
+                UsbDevice device;
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
+                } else {
+                    device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                }
+                
+                if (device != null) {
+                    logger.log("USB Device detached: " + device.getDeviceName());
+                    sendEvent("onDeviceDetached", device.getDeviceName());
+                }
             }
         }
     };
@@ -134,6 +159,19 @@ public class RTLSDRModule extends ReactContextBaseJavaModule {
                     WritableMap deviceInfo = createDeviceMap(device);
                     devices.pushMap(deviceInfo);
                     logger.log("Found RTL-SDR device: " + device.getDeviceName());
+                    
+                    if (!usbManager.hasPermission(device)) {
+                        logger.log("[SCAN] Requesting USB permission for: " + device.getDeviceName());
+                        PendingIntent permissionIntent = PendingIntent.getBroadcast(
+                            context,
+                            device.getDeviceId(), // Use device ID as request code
+                            new Intent(ACTION_USB_PERMISSION),
+                            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                        );
+                        usbManager.requestPermission(device, permissionIntent);
+                    } else {
+                        logger.log("[SCAN] Device already has permission: " + device.getDeviceName());
+                    }
                 }
             }
 
@@ -169,7 +207,8 @@ public class RTLSDRModule extends ReactContextBaseJavaModule {
                 logger.log("   Requesting USB permission from user...");
                 
                 PendingIntent permissionIntent = PendingIntent.getBroadcast(
-                    context, 0, 
+                    context, 
+                    device.getDeviceId(),
                     new Intent(ACTION_USB_PERMISSION), 
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
                 );

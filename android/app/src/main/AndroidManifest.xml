@@ -57,5 +57,12 @@
         <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
       </intent-filter>
     </receiver>
+    <receiver android:name="com.dolcine.RTLSDRModule$UsbReceiver" android:exported="true">
+      <intent-filter>
+        <action android:name="com.dolcine.USB_PERMISSION"/>
+        <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"/>
+        <action android:name="android.hardware.usb.action.USB_DEVICE_DETACHED"/>
+      </intent-filter>
+    </receiver>
   </application>
 </manifest>

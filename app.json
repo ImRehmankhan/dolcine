@@ -10,7 +10,7 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.zam911.Dolcine",
+      "bundleIdentifier": "com.dolcine",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "We use your location to show your position and track routes.",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "We use your location to continue tracking even when the app is closed or in the background.",
@@ -24,7 +24,7 @@
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.zam911.Dolcine",
+      "package": "com.dolcine",
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
