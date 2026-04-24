@@ -15,7 +15,6 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
   
-  <uses-permission android:name="android.permission.USB_PERMISSION"/>
   <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
   
   <!-- RTL-SDR Device Intent Filter -->

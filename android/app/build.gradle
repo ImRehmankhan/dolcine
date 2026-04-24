@@ -94,6 +94,17 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0.0"
+
+    externalNativeBuild {
+            cmake {
+                cppFlags ""
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+        }
     }
     
     repositories {
@@ -192,6 +203,4 @@ dependencies {
     // HackRF Android library
     implementation(name: 'hackrf_android', ext: 'aar')
     
-    // RTL-SDR Android library
-    implementation(name: 'rtl-sdr', ext: 'aar')
 }

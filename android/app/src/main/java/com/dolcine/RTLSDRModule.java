@@ -5,12 +5,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.hardware.usb.UsbConstants;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
-import android.hardware.usb.UsbEndpoint;
-import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
+import android.os.Build;
+
+import androidx.annotation.NonNull;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.Promise;
@@ -21,661 +21,792 @@ import com.facebook.react.bridge.WritableArray;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 
-import java.util.HashMap;
+import java.util.Collection;
+import java.util.Locale;
 import java.util.Map;
 
 public class RTLSDRModule extends ReactContextBaseJavaModule {
-    private static final String TAG = "RTLSDRModule";
-    private static final String ACTION_USB_PERMISSION = "com.dolcine.USB_PERMISSION";
-    
-    // RTL-SDR USB control transfer constants
-    private static final int VENDOR_ID_REALTEK = 0x0BDA;
-    private static final int PRODUCT_ID_RTL2832 = 0x2832;
-    private static final int PRODUCT_ID_RTL2838 = 0x2838;
-    private static final int PRODUCT_ID_RTL2839 = 0x2839;
-    
-    // USB control transfer types
-    private static final int USB_REQUEST_TYPE_IN = 0xC0;    // Device to Host, Vendor, Device
-    private static final int USB_REQUEST_TYPE_OUT = 0x40;   // Host to Device, Vendor, Device
-    
-    // RTL-SDR register addresses
-    private static final int RTL2832_ADDR_TUNER = 0x1400;
-    private static final int RTL_DEMOD_READ_REG = 0x00;
-    private static final int RTL_DEMOD_WRITE_REG = 0x10;
-    private static final int RTL_USB_SIDEBAND = 0x13;
-    private static final int RTL_SET_FREQ = 0x04;
-    
-    // Tuner I2C addresses
-    private static final int E4K_TUNER_I2C = 0xC0;
-    private static final int FC0012_TUNER_I2C = 0xC6;
-    private static final int FC2580_TUNER_I2C = 0x56;
-    private static final int R820T_TUNER_I2C = 0xA0;
+	private static final String TAG = "RTLSDRModule";
+	private static final String ACTION_USB_PERMISSION = "com.dolcine.USB_PERMISSION";
+	private static final int DEFAULT_CENTER_FREQ_HZ = 100_000_000;
+	private static final int DEFAULT_SAMPLE_RATE_HZ = 2_048_000;
+	private static final int DEFAULT_BUFFER_SIZE = 16_384;
+	private static final int DEFAULT_RING_SLOTS = 64;
+	private static final int[] RTL_SDR_VENDOR_IDS = new int[]{0x0BDA, 0x0CCD, 0x15F4, 0x1B80, 0x185B};
+	private static final String ACTION_CONNECT = "connect";
+	private static final String ACTION_START = "start";
 
-    private UsbManager usbManager;
-    private UsbDeviceConnection usbConnection;
-    private UsbDevice currentDevice;
-    private Context context;
-    private SimpleLogger logger;
-    private int currentFrequency = 100000000; // Default 100 MHz
-    private int currentSampleRate = 2048000;  // Default 2.048 MHz
-    private int currentGain = -1;              // Auto gain
-    
-    private boolean isReceiving = false;
-    private long sampleCount = 0;
-    private int lastBytesRead = 0;
+	private static final boolean NATIVE_LIBS_READY;
+	private static final String NATIVE_LIBS_STATUS;
 
-    private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            String action = intent.getAction();
+	static {
+		boolean libsReady = true;
+		StringBuilder statusBuilder = new StringBuilder();
 
-            if (ACTION_USB_PERMISSION.equals(action)) {
-                synchronized (this) {
-                    UsbDevice device;
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                        device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
-                    } else {
-                        device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                    }
-                    
-                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                        logger.log("[PERMISSION] USB permission GRANTED for: " + (device != null ? device.getDeviceName() : "unknown"));
-                        onDevicePermissionGranted(device);
-                    } else {
-                        logger.log("[PERMISSION] Permission DENIED for device: " + (device != null ? device.getDeviceName() : "unknown"));
-                        if (device != null) {
-                            sendEvent("onPermissionDenied", device.getDeviceName());
-                        }
-                    }
-                }
-            } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
-                UsbDevice device;
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                    device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
-                } else {
-                    device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                }
-                
-                if (device != null) {
-                    logger.log("USB Device attached: " + device.getDeviceName());
-                    sendEvent("onDeviceAttached", device.getDeviceName());
-                }
-            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
-                UsbDevice device;
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                    device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
-                } else {
-                    device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-                }
-                
-                if (device != null) {
-                    logger.log("USB Device detached: " + device.getDeviceName());
-                    sendEvent("onDeviceDetached", device.getDeviceName());
-                }
-            }
-        }
-    };
+		try {
+			System.loadLibrary("rtlsdr");
+			statusBuilder.append("Loaded native library: rtlsdr");
+		} catch (UnsatisfiedLinkError e) {
+			libsReady = false;
+			statusBuilder.append("Failed to load native library: rtlsdr - ").append(e.getMessage());
+		}
 
-    public RTLSDRModule(ReactApplicationContext reactContext) {
-        super(reactContext);
-        this.context = reactContext;
-        this.usbManager = (UsbManager) reactContext.getSystemService(Context.USB_SERVICE);
-        this.logger = new SimpleLogger(reactContext);
-        registerUSBReceiver();
-    }
+		statusBuilder.append(" | ");
 
-    @Override
-    public String getName() {
-        return "RTLSDRModule";
-    }
+		try {
+			System.loadLibrary("rtl_sdr_jni");
+			statusBuilder.append("Loaded native library: rtl_sdr_jni");
+		} catch (UnsatisfiedLinkError e) {
+			libsReady = false;
+			statusBuilder.append("Failed to load native library: rtl_sdr_jni - ").append(e.getMessage());
+		}
 
-    private void registerUSBReceiver() {
-        IntentFilter intentFilter = new IntentFilter();
-        intentFilter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
-        intentFilter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
-        intentFilter.addAction(ACTION_USB_PERMISSION);
+		NATIVE_LIBS_READY = libsReady;
+		NATIVE_LIBS_STATUS = statusBuilder.toString();
+	}
 
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(usbReceiver, intentFilter, Context.RECEIVER_EXPORTED);
-        } else {
-            context.registerReceiver(usbReceiver, intentFilter);
-        }
-    }
+	public native int open(int index);
+	public native int openWithFd(int fd);
+	public native int setFreq(int freq);
+	public native int setSampleRateNative(int rate);
+	public native int setGainNative(int gain);
+	public native int[] getSupportedGainsNative();
+	public native int setAgcModeNative(int enabled);
+	public native int resetBufferNative();
+	public native int startAsyncReadNative(int slotCount, int slotSize);
+	public native int stopAsyncReadNative();
+	public native int readAsyncChunkNative(byte[] buffer);
+	public native int getDroppedBufferCountNative();
+	public native void close();
 
-    @ReactMethod
-    public void scanDevices(Promise promise) {
-        try {
-            WritableArray devices = Arguments.createArray();
-            
-            if (usbManager == null) {
-                promise.reject("ERROR", "USB Manager not available");
-                return;
-            }
+	private final ReactApplicationContext reactContext;
+	private final UsbManager usbManager;
+	private final SimpleLogger logger;
+	private Promise pendingPermissionPromise;
+	private String pendingPermissionAction;
+	private UsbDevice pendingPermissionDevice;
+	private UsbDevice currentDevice;
+	private UsbDeviceConnection currentConnection;
+	private volatile boolean isReceiving;
+	private Thread rxThread;
+	private int activeFrequencyHz = DEFAULT_CENTER_FREQ_HZ;
+	private int activeSampleRateHz = DEFAULT_SAMPLE_RATE_HZ;
 
-            HashMap<String, UsbDevice> connectedDevices = usbManager.getDeviceList();
-            
-            for (UsbDevice device : connectedDevices.values()) {
-                if (isRTLSDRDevice(device)) {
-                    WritableMap deviceInfo = createDeviceMap(device);
-                    devices.pushMap(deviceInfo);
-                    logger.log("Found RTL-SDR device: " + device.getDeviceName());
-                    
-                    if (!usbManager.hasPermission(device)) {
-                        logger.log("[SCAN] Requesting USB permission for: " + device.getDeviceName());
-                        PendingIntent permissionIntent = PendingIntent.getBroadcast(
-                            context,
-                            device.getDeviceId(), // Use device ID as request code
-                            new Intent(ACTION_USB_PERMISSION),
-                            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
-                        );
-                        usbManager.requestPermission(device, permissionIntent);
-                    } else {
-                        logger.log("[SCAN] Device already has permission: " + device.getDeviceName());
-                    }
-                }
-            }
+	private final BroadcastReceiver permissionReceiver = new BroadcastReceiver() {
+		@Override
+		public void onReceive(Context context, Intent intent) {
+			if (intent == null) {
+				logger.log("WARN " + TAG + ": permissionReceiver invoked with null intent");
+				return;
+			}
 
-            promise.resolve(devices);
-        } catch (Exception e) {
-            logger.log("ERROR: Error scanning devices: " + e.getMessage());
-            promise.reject("SCAN_ERROR", e.getMessage());
-        }
-    }
+			String action = intent.getAction();
+			if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+				UsbDevice detached = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+				handleUsbDetached(detached);
+				return;
+			}
 
-    @ReactMethod
-    public void connectDevice(String deviceName, Promise promise) {
-        try {
-            if (usbManager == null) {
-                promise.reject("ERROR", "USB Manager not available");
-                return;
-            }
+			if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
+				UsbDevice attached = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+				if (attached != null) {
+					logger.log("INFO " + TAG + ": USB device attached: " + describeDevice(attached));
+					emitEvent("onDeviceAttached", createDeviceMap(attached));
+				}
+				return;
+			}
 
-            HashMap<String, UsbDevice> connectedDevices = usbManager.getDeviceList();
-            UsbDevice device = connectedDevices.get(deviceName);
+			if (!ACTION_USB_PERMISSION.equals(action)) {
+				return;
+			}
 
-            if (device == null) {
-                promise.reject("DEVICE_NOT_FOUND", "Device not found: " + deviceName);
-                return;
-            }
+			UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+			boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
 
-            logger.log("[CRITICAL #1] Connecting to device: " + deviceName);
-            logger.log("   VendorID: 0x" + Integer.toHexString(device.getVendorId()));
-            logger.log("   ProductID: 0x" + Integer.toHexString(device.getProductId()));
+			Promise promise = pendingPermissionPromise;
+			String pendingAction = pendingPermissionAction;
+			UsbDevice fallbackDevice = pendingPermissionDevice;
+			pendingPermissionPromise = null;
+			pendingPermissionAction = null;
+			pendingPermissionDevice = null;
 
-            if (!usbManager.hasPermission(device)) {
-                logger.log("[CRITICAL #1] Device has NO permission yet");
-                logger.log("   Requesting USB permission from user...");
-                
-                PendingIntent permissionIntent = PendingIntent.getBroadcast(
-                    context, 
-                    device.getDeviceId(),
-                    new Intent(ACTION_USB_PERMISSION), 
-                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
-                );
-                usbManager.requestPermission(device, permissionIntent);
-                promise.resolve("PERMISSION_REQUESTED");
-            } else {
-                logger.log("[CRITICAL #1] Device already has permission - opening directly");
-                openDevice(device, promise);
-            }
-        } catch (Exception e) {
-            logger.log("ERROR: [CRITICAL #1] Error connecting device: " + e.getMessage());
-            promise.reject("CONNECT_ERROR", e.getMessage());
-        }
-    }
+			if (promise == null) {
+				logger.log("WARN " + TAG + ": USB permission result received but no pending promise exists");
+				return;
+			}
 
-    private void onDevicePermissionGranted(UsbDevice device) {
-        try {
-            openDevice(device, null);
-            sendEvent("onDeviceConnected", createDeviceMap(device));
-        } catch (Exception e) {
-            logger.log("ERROR: Error opening device: " + e.getMessage());
-        }
-    }
+			if (!granted) {
+				logger.log("WARN " + TAG + ": USB permission denied by user");
+				emitEvent("onPermissionDenied", createDeviceMap(device));
+				promise.reject("USB_PERMISSION_DENIED", "User denied USB permission for RTL-SDR device.");
+				return;
+			}
 
-    private void openDevice(UsbDevice device, Promise promise) {
-        try {
-            currentDevice = device;
-            usbConnection = usbManager.openDevice(device);
+			UsbDevice target = device != null ? device : fallbackDevice;
+			if (target == null) {
+				logger.log("ERROR " + TAG + ": USB permission granted but no device reference is available");
+				promise.reject("USB_DEVICE_MISSING", "Permission granted, but USB device was not available.");
+				return;
+			}
 
-            if (usbConnection != null) {
-                logger.log("[CRITICAL #1] Device opened successfully: " + device.getDeviceName());
-                logger.log("   USB VendorID: 0x" + Integer.toHexString(device.getVendorId()));
-                logger.log("   USB ProductID: 0x" + Integer.toHexString(device.getProductId()));
-                
-                logger.log("[CRITICAL #2] Attempting to claim interface...");
-                if (device.getInterfaceCount() > 0) {
-                    try {
-                        UsbInterface usbInterface = device.getInterface(0);
-                        boolean claimResult = usbConnection.claimInterface(usbInterface, true);
-                        
-                        if (claimResult) {
-                            logger.log("[CRITICAL #2] Interface 0 claimed successfully");
-                            logger.log("   Interface endpoints: " + usbInterface.getEndpointCount());
-                            
-                            // Log endpoint info for bulk transfers
-                            for (int i = 0; i < usbInterface.getEndpointCount(); i++) {
-                                UsbEndpoint ep = usbInterface.getEndpoint(i);
-                                logger.log("   Endpoint " + i + ": addr=0x" + 
-                                    Integer.toHexString(ep.getAddress()) + 
-                                    " type=" + ep.getType() + 
-                                    " maxPacket=" + ep.getMaxPacketSize());
-                            }
-                        } else {
-                            logger.log("ERROR: [CRITICAL #2] Failed to claim interface 0");
-                        }
-                    } catch (Exception claimError) {
-                        logger.log("ERROR: [CRITICAL #2] Interface claim threw exception: " + claimError.getMessage());
-                        claimError.printStackTrace();
-                    }
-                } else {
-                    logger.log("ERROR: [CRITICAL #2] No interfaces available on device");
-                }
+			logger.log("INFO " + TAG + ": USB permission granted for device: " + describeDevice(target));
+			if (ACTION_CONNECT.equals(pendingAction)) {
+				connectToDevice(target, promise);
+				return;
+			}
 
-                if (promise != null) {
-                    promise.resolve("Device connected");
-                }
-                sendEvent("onDeviceOpened", createDeviceMap(device));
-            } else {
-                String error = "Failed to open device";
-                logger.log("ERROR: [CRITICAL #1] " + error);
-                if (promise != null) {
-                    promise.reject("OPEN_ERROR", error);
-                }
-            }
-        } catch (SecurityException se) {
-            logger.log("ERROR: [CRITICAL #1] SecurityException (permission denied): " + se.getMessage());
-            if (promise != null) {
-                promise.reject("OPEN_ERROR", "Permission denied: " + se.getMessage());
-            }
-        } catch (Exception e) {
-            logger.log("ERROR: [CRITICAL #1] Error in openDevice: " + e.getMessage());
-            if (promise != null) {
-                promise.reject("OPEN_ERROR", e.getMessage());
-            }
-        }
-    }
+			if (ACTION_START.equals(pendingAction)) {
+				startReceivingAfterPermission(target, promise);
+				return;
+			}
 
-    @ReactMethod
-    public void setFrequency(double frequency, Promise promise) {
-        try {
-            if (usbConnection == null) {
-                promise.reject("ERROR", "Device not connected");
-                return;
-            }
+			promise.reject("USB_PERMISSION_ACTION_MISSING", "Permission granted, but action context was missing.");
+		}
+	};
 
-            currentFrequency = (int) frequency;
-            
-            if (currentFrequency >= 24000000 && currentFrequency <= 1700000000) {
-                // Send actual frequency command to RTL-SDR device
-                boolean success = rtlSdrSetFrequency(currentFrequency);
-                
-                if (success) {
-                    logger.log("Frequency successfully set to: " + (currentFrequency / 1e6) + " MHz");
-                    promise.resolve("Frequency set to " + currentFrequency);
-                } else {
-                    logger.log("Failed to set frequency on device");
-                    promise.reject("USB_ERROR", "Failed to set frequency on RTL-SDR device");
-                }
-            } else {
-                promise.reject("INVALID_FREQ", "Frequency out of range (24 MHz - 1.7 GHz)");
-            }
-        } catch (Exception e) {
-            logger.log("ERROR: Error setting frequency: " + e.getMessage());
-            promise.reject("FREQ_ERROR", e.getMessage());
-        }
-    }
+	public RTLSDRModule(ReactApplicationContext reactContext) {
+		super(reactContext);
+		this.reactContext = reactContext;
+		this.logger = new SimpleLogger(reactContext);
+		this.usbManager = (UsbManager) reactContext.getSystemService(Context.USB_SERVICE);
 
-    @ReactMethod
-    public void setSampleRate(double sampleRate, Promise promise) {
-        try {
-            if (usbConnection == null) {
-                promise.reject("ERROR", "Device not connected");
-                return;
-            }
+		IntentFilter filter = new IntentFilter(ACTION_USB_PERMISSION);
+		filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+		filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+			reactContext.registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+		} else {
+			reactContext.registerReceiver(permissionReceiver, filter);
+		}
+		logger.log("INFO " + TAG + ": " + NATIVE_LIBS_STATUS);
+		logger.log("INFO " + TAG + ": RTLSDRModule initialized and USB permission receiver registered");
+	}
 
-            currentSampleRate = (int) sampleRate;
-            
-            // Send actual sample rate command to RTL-SDR device
-            boolean success = rtlSdrSetSampleRate(currentSampleRate);
-            
-            if (success) {
-                logger.log("Sample rate successfully set to: " + (currentSampleRate / 1e6) + " MHz");
-                promise.resolve("Sample rate set to " + currentSampleRate);
-            } else {
-                logger.log("Failed to set sample rate on device");
-                promise.reject("USB_ERROR", "Failed to set sample rate on RTL-SDR device");
-            }
-        } catch (Exception e) {
-            logger.log("ERROR: Error setting sample rate: " + e.getMessage());
-            promise.reject("SAMPLE_RATE_ERROR", e.getMessage());
-        }
-    }
+	@NonNull
+	@Override
+	public String getName() {
+		return "RTLSDRModule";
+	}
 
-    @ReactMethod
-    public void setGain(int gain, Promise promise) {
-        try {
-            if (usbConnection == null) {
-                promise.reject("ERROR", "Device not connected");
-                return;
-            }
+	@ReactMethod
+	public void scanDevices(Promise promise) {
+		if (usbManager == null) {
+			promise.reject("USB_MANAGER_UNAVAILABLE", "Android USB host service is unavailable.");
+			return;
+		}
 
-            currentGain = gain;
-            
-            // Send actual gain command to RTL-SDR device
-            boolean success = rtlSdrSetGain(gain);
-            
-            if (success) {
-                if (gain == -1) {
-                    logger.log("Gain set to auto");
-                } else {
-                    logger.log("Gain set to: " + gain);
-                }
-                promise.resolve("Gain set");
-            } else {
-                logger.log("Failed to set gain on device");
-                promise.reject("USB_ERROR", "Failed to set gain on RTL-SDR device");
-            }
-        } catch (Exception e) {
-            logger.log("ERROR: Error setting gain: " + e.getMessage());
-            promise.reject("GAIN_ERROR", e.getMessage());
-        }
-    }
+		WritableArray devices = Arguments.createArray();
+		for (UsbDevice device : usbManager.getDeviceList().values()) {
+			logger.log("INFO " + TAG + ": USB device found during scan: " + describeDevice(device));
+			if (isLikelyRtlSdr(device)) {
+				devices.pushMap(createDeviceMap(device));
+			}
+		}
 
-    private boolean rtlSdrSetFrequency(int frequency) {
-        try {
-    
-            byte[] freqBuffer = new byte[4];
-            freqBuffer[0] = (byte) (frequency & 0xFF);
-            freqBuffer[1] = (byte) ((frequency >> 8) & 0xFF);
-            freqBuffer[2] = (byte) ((frequency >> 16) & 0xFF);
-            freqBuffer[3] = (byte) ((frequency >> 24) & 0xFF);
-            
-            int result = usbConnection.controlTransfer(
-                USB_REQUEST_TYPE_OUT,      // direction: Host to Device
-                RTL_SET_FREQ,              // request: Set Frequency
-                0,                         // value
-                0,                         // index
-                freqBuffer,                // data
-                freqBuffer.length,         // length
-                5000                       // timeout (5 seconds)
-            );
-            
-            if (result == freqBuffer.length) {
-                logger.log("[CRITICAL #3] USB Control Transfer SUCCESS - Frequency command sent");
-                return true;
-            } else if (result < 0) {
-                logger.log("ERROR: USB control transfer failed with error code: " + result);
-                return false;
-            } else {
-                logger.log("WARNING: Partial USB control transfer - sent " + result + " bytes of " + freqBuffer.length);
-                return result > 0; // Success if anything was written
-            }
-        } catch (Exception e) {
-            logger.log("ERROR: Exception in rtlSdrSetFrequency: " + e.getMessage());
-            return false;
-        }
-    }
+		promise.resolve(devices);
+	}
 
-    private boolean rtlSdrSetSampleRate(int sampleRate) {
-        try {
-            
-            byte[] rateBuffer = new byte[4];
-            rateBuffer[0] = (byte) (sampleRate & 0xFF);
-            rateBuffer[1] = (byte) ((sampleRate >> 8) & 0xFF);
-            rateBuffer[2] = (byte) ((sampleRate >> 16) & 0xFF);
-            rateBuffer[3] = (byte) ((sampleRate >> 24) & 0xFF);
-            
-            // Send via USB control transfer (using custom request code 0x03 for sample rate)
-            int result = usbConnection.controlTransfer(
-                USB_REQUEST_TYPE_OUT,
-                0x03,                      // Sample rate request
-                0,
-                0,
-                rateBuffer,
-                rateBuffer.length,
-                5000
-            );
-            
-            return result == rateBuffer.length;
-        } catch (Exception e) {
-            logger.log("ERROR: Exception in rtlSdrSetSampleRate: " + e.getMessage());
-            return false;
-        }
-    }
+	@ReactMethod
+	public void connectDevice(String deviceName, Promise promise) {
+		if (!NATIVE_LIBS_READY) {
+			promise.reject("NATIVE_LIBS_NOT_READY", "RTL-SDR native libraries failed to load.");
+			return;
+		}
+		if (usbManager == null) {
+			promise.reject("USB_MANAGER_UNAVAILABLE", "Android USB host service is unavailable.");
+			return;
+		}
 
-    private boolean rtlSdrSetGain(int gain) {
-        try {
-            // Gain command: -1 = auto, 0-49 = manual gain values
-            byte[] gainBuffer = new byte[4];
-            
-            if (gain == -1) {
-                // Auto gain
-                gainBuffer[0] = 1;
-                gainBuffer[1] = 0;
-                gainBuffer[2] = 0;
-                gainBuffer[3] = 0;
-            } else {
-                // Manual gain (0-49)
-                gainBuffer[0] = 0;
-                gainBuffer[1] = (byte) (gain & 0xFF);
-                gainBuffer[2] = (byte) ((gain >> 8) & 0xFF);
-                gainBuffer[3] = 0;
-            }
-            
-            int result = usbConnection.controlTransfer(
-                USB_REQUEST_TYPE_OUT,
-                0x05,                      // Gain request
-                0,
-                0,
-                gainBuffer,
-                gainBuffer.length,
-                5000
-            );
-            
-            return result == gainBuffer.length;
-        } catch (Exception e) {
-            logger.log("ERROR: Exception in rtlSdrSetGain: " + e.getMessage());
-            return false;
-        }
-    }
+		UsbDevice device = findDeviceByNameOrFallback(deviceName);
+		if (device == null) {
+			logger.log("WARN " + TAG + ": connectDevice could not find requested device: " + deviceName);
+			promise.reject("USB_DEVICE_NOT_FOUND", "Requested RTL-SDR device is not connected.");
+			return;
+		}
 
-    
-    @ReactMethod
-    public void startReceiving(Promise promise) {
-        try {
-            if (usbConnection == null) {
-                promise.reject("ERROR", "Device not connected");
-                return;
-            }
+		logger.log("INFO " + TAG + ": connectDevice target: " + describeDevice(device));
+		if (!usbManager.hasPermission(device)) {
+			requestUsbPermission(device, promise, ACTION_CONNECT);
+			return;
+		}
 
-            if (currentDevice == null || currentDevice.getInterfaceCount() == 0) {
-                promise.reject("ERROR", "Device interface not available");
-                return;
-            }
+		connectToDevice(device, promise);
+	}
 
-            logger.log("[CRITICAL #3] Starting bulk transfer streaming...");
-            
-            UsbInterface iface = currentDevice.getInterface(0);
-            UsbEndpoint inEndpoint = null;
-            
-            // Find bulk IN endpoint
-            for (int i = 0; i < iface.getEndpointCount(); i++) {
-                UsbEndpoint ep = iface.getEndpoint(i);
-                if (ep.getDirection() == UsbConstants.USB_DIR_IN && 
-                    ep.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                    inEndpoint = ep;
-                    logger.log("   Found bulk IN endpoint: 0x" + Integer.toHexString(ep.getAddress()));
-                    break;
-                }
-            }
+	@ReactMethod
+	public void start(Promise promise) {
+		startReceiving(promise);
+	}
 
-            if (inEndpoint == null) {
-                logger.log("ERROR: [CRITICAL #3] No bulk IN endpoint found");
-                promise.reject("TRANSFER_ERROR", "No bulk IN endpoint available");
-                return;
-            }
+	@ReactMethod
+	public void setFrequency(int frequency, Promise promise) {
+		if (!isDeviceOpen()) {
+			promise.reject("RTL_SDR_NOT_CONNECTED", "RTL-SDR is not connected.");
+			return;
+		}
 
-            // Make final copy for use in inner class
-            final UsbEndpoint finalInEndpoint = inEndpoint;
+		int result = setFreq(frequency);
+		logger.log("INFO " + TAG + ": setFrequency(" + frequency + ") result=" + result);
+		if (result != 0) {
+			promise.reject("RTL_SDR_FREQ_FAILED", "Failed setting frequency. Code=" + result);
+			return;
+		}
 
-            // Start async bulk transfer thread
-            isReceiving = true;
-            sampleCount = 0;
-            
-            Thread receiveThread = new Thread() {
-                @Override
-                public void run() {
-                    try {
-                        byte[] buffer = new byte[16384]; // RTL-SDR typical buffer
-                        int timeout = 5000; // 5 second timeout
-                        
-                        while (isReceiving) {
-                            try {
-                                logger.log("[CRITICAL #3] Waiting for bulk data...");
-                                
-                                lastBytesRead = usbConnection.bulkTransfer(finalInEndpoint, buffer, buffer.length, timeout);
-                                
-                                if (lastBytesRead > 0) {
-                                    logger.log("[CRITICAL #3] SUCCESS! Received " + lastBytesRead + " bytes of IQ data");
-                                    
-                                    // Update sample count
-                                    sampleCount += lastBytesRead / 2; // IQ = 2 bytes per sample
-                                    
-                                    if (sampleCount % (16384 * 10) == 0) {
-                                        logger.log("📊 Sample counter: " + sampleCount + " samples");
-                                        WritableMap event = Arguments.createMap();
-                                        event.putInt("sampleCount", (int) sampleCount);
-                                        sendEvent("onSamplesReceived", event);
-                                    }
-                                } else if (lastBytesRead == 0) {
-                                    logger.log("WARNING: [CRITICAL #3] Zero bytes received (timeout or no data)");
-                                } else {
-                                    logger.log("ERROR: [CRITICAL #3] Bulk transfer error: " + lastBytesRead);
-                                    isReceiving = false;
-                                }
-                            } catch (Exception transferError) {
-                                logger.log("ERROR: [CRITICAL #3] Bulk transfer exception: " + transferError.getMessage());
-                                isReceiving = false;
-                            }
-                        }
-                    } catch (Exception threadError) {
-                        logger.log("ERROR: [CRITICAL #3] Receive thread error: " + threadError.getMessage());
-                        isReceiving = false;
-                    }
-                }
-            };
-            
-            receiveThread.start();
+		activeFrequencyHz = frequency;
+		promise.resolve(true);
+	}
 
-            logger.log("[CRITICAL #3] Bulk transfer thread started");
-            sendEvent("onReceivingStarted", Arguments.createMap());
-            promise.resolve("Reception started");
-            
-        } catch (Exception e) {
-            logger.log("ERROR:[CRITICAL #3] Error starting reception: " + e.getMessage());
-            promise.reject("RECEIVE_ERROR", e.getMessage());
-        }
-    }
+	@ReactMethod
+	public void setSampleRate(int sampleRate, Promise promise) {
+		if (!isDeviceOpen()) {
+			promise.reject("RTL_SDR_NOT_CONNECTED", "RTL-SDR is not connected.");
+			return;
+		}
 
+		int result = setSampleRateNative(sampleRate);
+		logger.log("INFO " + TAG + ": setSampleRate(" + sampleRate + ") result=" + result);
+		if (result != 0) {
+			promise.reject("RTL_SDR_RATE_FAILED", "Failed setting sample rate. Code=" + result);
+			return;
+		}
 
-    @ReactMethod
-    public void stopReceiving(Promise promise) {
-        try {
-            logger.log("Stopping signal reception");
-            isReceiving = false;
-            
-            // Wait briefly for thread to finish
-            Thread.sleep(100);
-            
-            logger.log(" Reception stopped (total samples: " + sampleCount + ")");
-            sendEvent("onReceivingStopped", Arguments.createMap());
-            promise.resolve("Reception stopped");
-        } catch (Exception e) {
-            logger.log("ERROR: Error stopping reception: " + e.getMessage());
-            promise.reject("STOP_ERROR", e.getMessage());
-        }
-    }
+		activeSampleRateHz = sampleRate;
+		promise.resolve(true);
+	}
 
-    @ReactMethod
-    public void disconnect(Promise promise) {
-        try {
-            if (usbConnection != null) {
-                if (currentDevice != null && currentDevice.getInterfaceCount() > 0) {
-                    usbConnection.releaseInterface(currentDevice.getInterface(0));
-                }
-                usbConnection.close();
-                usbConnection = null;
-                currentDevice = null;
-                logger.log("Device disconnected");
-            }
-            promise.resolve("Disconnected");
-        } catch (Exception e) {
-            logger.log("ERROR: Error disconnecting: " + e.getMessage());
-            promise.reject("DISCONNECT_ERROR", e.getMessage());
-        }
-    }
+	@ReactMethod
+	public void setGain(int gain, Promise promise) {
+		if (!isDeviceOpen()) {
+			promise.reject("RTL_SDR_NOT_CONNECTED", "RTL-SDR is not connected.");
+			return;
+		}
 
-    @ReactMethod
-    public void getDeviceInfo(Promise promise) {
-        try {
-            if (currentDevice == null) {
-                promise.reject("ERROR", "No device connected");
-                return;
-            }
+		int result = setGainNative(gain);
+		logger.log("INFO " + TAG + ": setGain(" + gain + ") result=" + result);
+		if (result != 0) {
+			promise.reject("RTL_SDR_GAIN_FAILED", "Failed setting gain. Code=" + result);
+			return;
+		}
 
-            WritableMap info = createDeviceMap(currentDevice);
-            info.putInt("frequency", currentFrequency);
-            info.putInt("sampleRate", currentSampleRate);
-            info.putInt("gain", currentGain);
+		promise.resolve(true);
+	}
 
-            promise.resolve(info);
-        } catch (Exception e) {
-            logger.log("ERROR: Error getting device info: " + e.getMessage());
-            promise.reject("INFO_ERROR", e.getMessage());
-        }
-    }
+	@ReactMethod
+	public void getSupportedGains(Promise promise) {
+		if (!isDeviceOpen()) {
+			promise.reject("RTL_SDR_NOT_CONNECTED", "RTL-SDR is not connected.");
+			return;
+		}
 
-    private boolean isRTLSDRDevice(UsbDevice device) {
-        // Common RTL-SDR vendor and product IDs
-        int vendorId = device.getVendorId();
-        int productId = device.getProductId();
+		int[] gains = getSupportedGainsNative();
+		WritableArray out = Arguments.createArray();
+		if (gains != null) {
+			for (int gain : gains) {
+				out.pushInt(gain);
+			}
+		}
 
-        // Realtek Semiconductor Corp. (RTL-SDR)
-        if (vendorId == 0x0BDA) {
-            // RTL2832U, RTL2838UHIRF
-            if (productId == 0x2832 || productId == 0x2838) {
-                return true;
-            }
-        }
+		promise.resolve(out);
+	}
 
-        // Alternative RTL-SDR IDs
-        if ((vendorId == 0x0BDA && productId == 0x2832) || // Generic RTL2832U with 3.57545MUSBXO
-            (vendorId == 0x0BDA && productId == 0x2838) || // E4000 tuner
-            (vendorId == 0x0BDA && productId == 0x2839)    // R820T tuner
-        ) {
-            return true;
-        }
+	@ReactMethod
+	public void startReceiving(Promise promise) {
+		if (!NATIVE_LIBS_READY) {
+			logger.log("ERROR " + TAG + ": Native libraries are not loaded; cannot start RTL-SDR");
+			promise.reject("NATIVE_LIBS_NOT_READY", "RTL-SDR native libraries failed to load.");
+			return;
+		}
 
-        return false;
-    }
+		if (usbManager == null) {
+			logger.log("ERROR " + TAG + ": UsbManager is null; device USB host service unavailable");
+			promise.reject("USB_MANAGER_UNAVAILABLE", "Android USB host service is unavailable.");
+			return;
+		}
 
-    private WritableMap createDeviceMap(UsbDevice device) {
-        WritableMap deviceMap = Arguments.createMap();
-        deviceMap.putString("name", device.getDeviceName());
-        deviceMap.putInt("vendorId", device.getVendorId());
-        deviceMap.putInt("productId", device.getProductId());
-        deviceMap.putString("manufacturerName", device.getManufacturerName());
-        deviceMap.putString("productName", device.getProductName());
-        deviceMap.putString("serialNumber", device.getSerialNumber());
-        deviceMap.putInt("deviceClass", device.getDeviceClass());
-        deviceMap.putInt("deviceSubclass", device.getDeviceSubclass());
-        return deviceMap;
-    }
+		if (isReceiving) {
+			logger.log("INFO " + TAG + ": startReceiving called while stream already running");
+			promise.resolve(true);
+			return;
+		}
 
-    private void sendEvent(String eventName, Object params) {
-        getReactApplicationContext()
-            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-            .emit(eventName, params);
-    }
+		UsbDevice device = currentDevice != null ? currentDevice : findRtlSdrDevice();
+		if (device == null) {
+			logger.log("WARN " + TAG + ": No RTL-SDR USB device detected");
+			promise.reject("USB_DEVICE_NOT_FOUND", "No RTL-SDR device is connected.");
+			return;
+		}
+
+		logger.log("INFO " + TAG + ": startReceiving target: " + describeDevice(device));
+
+		if (!usbManager.hasPermission(device)) {
+			requestUsbPermission(device, promise, ACTION_START);
+			return;
+		}
+
+		startReceivingAfterPermission(device, promise);
+	}
+
+	@ReactMethod
+	public void stop(Promise promise) {
+		stopReceiving(promise);
+	}
+
+	@ReactMethod
+	public void stopReceiving(Promise promise) {
+		try {
+			isReceiving = false;
+			int stopResult = stopAsyncReadNative();
+			logger.log("INFO " + TAG + ": stopAsyncReadNative result=" + stopResult);
+			joinRxThread();
+			emitEvent("onReceivingStopped", null);
+			logger.log("INFO " + TAG + ": RTL-SDR receiving stopped");
+			promise.resolve(true);
+		} catch (Exception e) {
+			logger.log("ERROR " + TAG + ": Error while stopping RTL-SDR - " + e.getMessage());
+			promise.reject("RTL_SDR_STOP_ERROR", "Failed to stop RTL-SDR reception.", e);
+		}
+	}
+
+	@ReactMethod
+	public void disconnect(Promise promise) {
+		try {
+			isReceiving = false;
+			joinRxThread();
+			closeNativeAndUsb();
+			emitEvent("onDeviceDetached", createDeviceMap(currentDevice));
+			currentDevice = null;
+			logger.log("INFO " + TAG + ": RTL-SDR disconnected");
+			promise.resolve(true);
+		} catch (Exception e) {
+			logger.log("ERROR " + TAG + ": disconnect failed - " + e.getMessage());
+			promise.reject("RTL_SDR_DISCONNECT_FAILED", "Failed to disconnect RTL-SDR.", e);
+		}
+	}
+
+	@ReactMethod
+	public void getDeviceInfo(Promise promise) {
+		WritableMap info = Arguments.createMap();
+		info.putBoolean("nativeLibsReady", NATIVE_LIBS_READY);
+		info.putString("nativeLibsStatus", NATIVE_LIBS_STATUS);
+		info.putBoolean("isConnected", isDeviceOpen());
+		info.putBoolean("isReceiving", isReceiving);
+		info.putInt("frequency", activeFrequencyHz);
+		info.putInt("sampleRate", activeSampleRateHz);
+		if (currentDevice != null) {
+			info.putMap("device", createDeviceMap(currentDevice));
+		}
+		promise.resolve(info);
+	}
+
+	@Override
+	public void invalidate() {
+		super.invalidate();
+		try {
+			isReceiving = false;
+			joinRxThread();
+			closeNativeAndUsb();
+			reactContext.unregisterReceiver(permissionReceiver);
+			logger.log("INFO " + TAG + ": USB permission receiver unregistered");
+		} catch (IllegalArgumentException e) {
+			logger.log("WARN " + TAG + ": Receiver was already unregistered: " + e.getMessage());
+		}
+	}
+
+	private void requestUsbPermission(UsbDevice device, Promise promise, String action) {
+		logger.log("INFO " + TAG + ": Requesting USB permission for action=" + action + " device=" + describeDevice(device));
+		pendingPermissionPromise = promise;
+		pendingPermissionAction = action;
+		pendingPermissionDevice = device;
+
+		PendingIntent permissionIntent = PendingIntent.getBroadcast(
+				reactContext,
+				0,
+				new Intent(ACTION_USB_PERMISSION),
+				PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+		);
+
+		usbManager.requestPermission(device, permissionIntent);
+	}
+
+	private void connectToDevice(UsbDevice device, Promise promise) {
+		closeNativeAndUsb();
+
+		UsbDeviceConnection connection = usbManager.openDevice(device);
+		if (connection == null) {
+			logger.log("ERROR " + TAG + ": UsbManager.openDevice returned null for " + describeDevice(device));
+			promise.reject("USB_OPEN_FAILED", "Failed to open USB device connection.");
+			return;
+		}
+
+		int fd = connection.getFileDescriptor();
+		logger.log("INFO " + TAG + ": openDevice fd=" + fd + " for " + describeDevice(device));
+
+		int openResult = -1;
+		if (fd >= 0) {
+			openResult = openWithFd(fd);
+			logger.log("INFO " + TAG + ": openWithFd(" + fd + ") result=" + openResult);
+		}
+
+		if (openResult != 0) {
+			logger.log("WARN " + TAG + ": openWithFd failed, fallback to open(0)");
+			openResult = open(0);
+			logger.log("INFO " + TAG + ": open(0) fallback result=" + openResult);
+		}
+
+		if (openResult != 0) {
+			connection.close();
+			promise.reject("RTL_SDR_OPEN_FAILED", "Failed to open RTL-SDR device. Code=" + openResult);
+			return;
+		}
+
+		currentConnection = connection;
+		currentDevice = device;
+
+		int freqResult = setFreq(activeFrequencyHz);
+		logger.log("INFO " + TAG + ": setFreq(" + activeFrequencyHz + ") result=" + freqResult);
+		if (freqResult != 0) {
+			closeNativeAndUsb();
+			promise.reject("RTL_SDR_FREQ_FAILED", "Failed setting frequency. Code=" + freqResult);
+			return;
+		}
+
+		int rateResult = setSampleRateNative(activeSampleRateHz);
+		logger.log("INFO " + TAG + ": setSampleRate(" + activeSampleRateHz + ") result=" + rateResult);
+		if (rateResult != 0) {
+			closeNativeAndUsb();
+			promise.reject("RTL_SDR_RATE_FAILED", "Failed setting sample rate. Code=" + rateResult);
+			return;
+		}
+
+		int agcResult = setAgcModeNative(0);
+		logger.log("INFO " + TAG + ": setAgcModeNative(0) result=" + agcResult);
+		if (agcResult != 0) {
+			closeNativeAndUsb();
+			promise.reject("RTL_SDR_AGC_FAILED", "Failed disabling AGC. Code=" + agcResult);
+			return;
+		}
+
+		int resetResult = resetBufferNative();
+		logger.log("INFO " + TAG + ": resetBufferNative result=" + resetResult);
+		if (resetResult != 0) {
+			closeNativeAndUsb();
+			promise.reject("RTL_SDR_RESET_FAILED", "Failed resetting RTL-SDR buffer. Code=" + resetResult);
+			return;
+		}
+
+		emitEvent("onDeviceConnected", createDeviceMap(currentDevice));
+		emitEvent("onDeviceOpened", createDeviceMap(currentDevice));
+		promise.resolve(true);
+	}
+
+	private void startReceivingAfterPermission(UsbDevice target, Promise promise) {
+		if (!isDeviceOpen()) {
+			connectToDevice(target, new Promise() {
+				@Override
+				public void resolve(Object value) {
+					startReadLoop(promise);
+				}
+
+				@Override
+				public void reject(String code, String message) {
+					promise.reject(code, message);
+				}
+
+				@Override
+				public void reject(String code, Throwable throwable) {
+					promise.reject(code, throwable);
+				}
+
+				@Override
+				public void reject(String code, String message, Throwable throwable) {
+					promise.reject(code, message, throwable);
+				}
+
+				@Override
+				public void reject(Throwable throwable) {
+					promise.reject(throwable);
+				}
+
+				@Override
+				public void reject(Throwable throwable, WritableMap userInfo) {
+					promise.reject(throwable, userInfo);
+				}
+
+				@Override
+				public void reject(String code, WritableMap userInfo) {
+					promise.reject(code, userInfo);
+				}
+
+				@Override
+				public void reject(String code, Throwable throwable, WritableMap userInfo) {
+					promise.reject(code, throwable, userInfo);
+				}
+
+				@Override
+				public void reject(String code, String message, WritableMap userInfo) {
+					promise.reject(code, message, userInfo);
+				}
+
+				@Override
+				public void reject(String code, String message, Throwable throwable, WritableMap userInfo) {
+					promise.reject(code, message, throwable, userInfo);
+				}
+
+				@Override
+				public void reject(String message) {
+					promise.reject(message);
+				}
+			});
+			return;
+		}
+
+		startReadLoop(promise);
+	}
+
+	private void startReadLoop(Promise promise) {
+		if (isReceiving) {
+			promise.resolve(true);
+			return;
+		}
+
+		int startResult = startAsyncReadNative(DEFAULT_RING_SLOTS, DEFAULT_BUFFER_SIZE);
+		logger.log("INFO " + TAG + ": startAsyncReadNative(" + DEFAULT_RING_SLOTS + ", " + DEFAULT_BUFFER_SIZE + ") result=" + startResult);
+		if (startResult != 0) {
+			promise.reject("RTL_SDR_ASYNC_START_FAILED", "Failed to start async RTL-SDR stream. Code=" + startResult);
+			return;
+		}
+
+		isReceiving = true;
+		emitEvent("onReceivingStarted", null);
+		logger.log("INFO " + TAG + ": Starting SDR read loop on background thread");
+
+		rxThread = new Thread(() -> {
+			byte[] buffer = new byte[DEFAULT_BUFFER_SIZE];
+			long totalSamples = 0;
+			int loopCount = 0;
+
+			while (isReceiving) {
+				int samples = readAsyncChunkNative(buffer);
+				if (samples < 0) {
+					logger.log("ERROR " + TAG + ": read failed with code=" + samples);
+					WritableMap err = Arguments.createMap();
+					err.putString("code", "RTL_SDR_READ_FAILED");
+					err.putString("message", "Failed reading samples from RTL-SDR. Code=" + samples);
+					emitEvent("onError", err);
+					break;
+				}
+
+				if (samples == 0) {
+					continue;
+				}
+
+				if (samples > 0) {
+					totalSamples += samples;
+					loopCount++;
+					if (loopCount == 1) {
+						logger.log("INFO " + TAG + ": Sample preview (first up to 16 bytes): " + previewBytes(buffer, Math.min(samples, 16)));
+					}
+
+					if (loopCount % 5 == 0) {
+						int dropped = getDroppedBufferCountNative();
+						logger.log("INFO " + TAG + ": Streaming samples=" + samples + " total=" + totalSamples + " droppedBuffers=" + dropped);
+					}
+
+					WritableMap event = Arguments.createMap();
+					event.putInt("samples", samples);
+					event.putDouble("totalSamples", (double) totalSamples);
+					event.putInt("droppedBuffers", getDroppedBufferCountNative());
+					emitEvent("onSamplesReceived", event);
+				}
+			}
+
+			stopAsyncReadNative();
+			isReceiving = false;
+			emitEvent("onReceivingStopped", null);
+			logger.log("INFO " + TAG + ": SDR read loop stopped");
+		}, "RTLSDR-RX-Thread");
+
+		rxThread.start();
+		promise.resolve(true);
+	}
+
+	private void joinRxThread() {
+		Thread thread = rxThread;
+		if (thread == null) {
+			return;
+		}
+
+		try {
+			thread.join(500);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			logger.log("WARN " + TAG + ": joinRxThread interrupted: " + e.getMessage());
+		}
+
+		rxThread = null;
+	}
+
+	private void closeNativeAndUsb() {
+		try {
+			stopAsyncReadNative();
+			close();
+		} catch (Exception e) {
+			logger.log("WARN " + TAG + ": close() threw exception: " + e.getMessage());
+		}
+
+		if (currentConnection != null) {
+			try {
+				currentConnection.close();
+			} catch (Exception e) {
+				logger.log("WARN " + TAG + ": USB connection close exception: " + e.getMessage());
+			}
+			currentConnection = null;
+		}
+	}
+
+	private void handleUsbDetached(UsbDevice detached) {
+		if (detached == null) {
+			return;
+		}
+
+		logger.log("WARN " + TAG + ": USB device detached: " + describeDevice(detached));
+		emitEvent("onDeviceDetached", createDeviceMap(detached));
+
+		if (pendingPermissionPromise != null && isSameUsbDevice(pendingPermissionDevice, detached)) {
+			Promise promise = pendingPermissionPromise;
+			pendingPermissionPromise = null;
+			pendingPermissionAction = null;
+			pendingPermissionDevice = null;
+			promise.reject("USB_DEVICE_DETACHED", "RTL-SDR device was unplugged before permission completed.");
+		}
+
+		if (currentDevice == null || !isSameUsbDevice(currentDevice, detached)) {
+			return;
+		}
+
+		isReceiving = false;
+		joinRxThread();
+		closeNativeAndUsb();
+		currentDevice = null;
+
+		WritableMap err = Arguments.createMap();
+		err.putString("code", "USB_DEVICE_DETACHED");
+		err.putString("message", "RTL-SDR device was unplugged.");
+		emitEvent("onError", err);
+	}
+
+	private boolean isSameUsbDevice(UsbDevice a, UsbDevice b) {
+		return a != null
+				&& b != null
+				&& a.getVendorId() == b.getVendorId()
+				&& a.getProductId() == b.getProductId()
+				&& a.getDeviceId() == b.getDeviceId();
+	}
+
+	private boolean isDeviceOpen() {
+		return currentConnection != null && currentDevice != null;
+	}
+
+	private UsbDevice findRtlSdrDevice() {
+		Collection<UsbDevice> devices = usbManager.getDeviceList().values();
+		for (UsbDevice device : devices) {
+			logger.log("INFO " + TAG + ": USB device found: " + describeDevice(device));
+			if (isLikelyRtlSdr(device)) {
+				return device;
+			}
+		}
+		return null;
+	}
+
+	private UsbDevice findDeviceByNameOrFallback(String deviceName) {
+		Map<String, UsbDevice> devices = usbManager.getDeviceList();
+		UsbDevice fallback = null;
+		for (UsbDevice device : devices.values()) {
+			if (fallback == null && isLikelyRtlSdr(device)) {
+				fallback = device;
+			}
+			if (deviceName != null && deviceName.equals(device.getDeviceName())) {
+				return device;
+			}
+		}
+		return fallback;
+	}
+
+	private boolean isLikelyRtlSdr(UsbDevice device) {
+		int vendorId = device.getVendorId();
+		for (int knownVendor : RTL_SDR_VENDOR_IDS) {
+			if (vendorId == knownVendor) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private WritableMap createDeviceMap(UsbDevice device) {
+		if (device == null) {
+			return null;
+		}
+
+		WritableMap map = Arguments.createMap();
+		map.putString("name", device.getDeviceName());
+		map.putString("productName", device.getProductName());
+		map.putInt("vendorId", device.getVendorId());
+		map.putInt("productId", device.getProductId());
+		map.putString("serialNumber", device.getSerialNumber());
+		return map;
+	}
+
+	private void emitEvent(String eventName, WritableMap params) {
+		reactContext
+				.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+				.emit(eventName, params);
+	}
+
+	private String describeDevice(UsbDevice device) {
+		return String.format(
+				Locale.US,
+				"name=%s vendor=0x%04X product=0x%04X",
+				device.getDeviceName(),
+				device.getVendorId(),
+				device.getProductId()
+		);
+	}
+
+	private String previewBytes(byte[] data, int count) {
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < count; i++) {
+			if (i > 0) {
+				sb.append(' ');
+			}
+			sb.append(String.format(Locale.US, "%02X", data[i] & 0xFF));
+		}
+		return sb.toString();
+	}
+
+	public static class UsbReceiver extends BroadcastReceiver {
+		@Override
+		public void onReceive(Context context, Intent intent) {
+			if (intent == null) {
+				return;
+			}
+			String action = intent.getAction();
+			if (action == null) {
+				return;
+			}
+
+			UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+			String desc = device == null
+					? "unknown-device"
+					: String.format(
+							Locale.US,
+							"name=%s vendor=0x%04X product=0x%04X",
+							device.getDeviceName(),
+							device.getVendorId(),
+							device.getProductId()
+					);
+
+			SimpleLogger receiverLogger = new SimpleLogger(context);
+			receiverLogger.log("INFO " + TAG + ": UsbReceiver action=" + action + " device=" + desc);
+		}
+	}
 }
