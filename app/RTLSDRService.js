@@ -83,27 +83,7 @@ class RTLSDRService {
     };
   }
 
-  async scanDevices() {
-    try {
-      const devices = await RTLSDRModule.scanDevices();
-      console.log("📡 Found devices:", devices);
-      return devices || [];
-    } catch (error) {
-      console.error("📡 Error scanning devices:", error);
-      throw error;
-    }
-  }
 
-  async connectDevice(deviceName) {
-    try {
-      const result = await RTLSDRModule.connectDevice(deviceName);
-      console.log("📡 Connect result:", result);
-      return result;
-    } catch (error) {
-      console.error("📡 Error connecting device:", error);
-      throw error;
-    }
-  }
 
   async setFrequency(frequency) {
     try {

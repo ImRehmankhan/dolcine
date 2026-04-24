@@ -5,15 +5,15 @@ import RTLSDRService from "./RTLSDRService";
 const { width } = Dimensions.get("window");
 
 const RTLSDRPage = ({ navigation }) => {
-  const [devices, setDevices] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [connectedDevice, setConnectedDevice] = useState(null);
   const [isReceiving, setIsReceiving] = useState(false);
   const [frequency, setFrequency] = useState("100000000");
   const [sampleRate, setSampleRate] = useState("2048000");
   const [gain, setGain] = useState("-1");
   const [status, setStatus] = useState("Ready");
   const [sampleCount, setSampleCount] = useState(0);
+  const [latestData, setLatestData] = useState([]);
+  const [lastUpdateTime, setLastUpdateTime] = useState(0);
 
   // Frequency presets
   const presets = [
@@ -25,65 +25,31 @@ const RTLSDRPage = ({ navigation }) => {
 
   // Setup event listeners
   useEffect(() => {
-    const unsubscribe = RTLSDRService.on("deviceConnected", (device) => {
-      setConnectedDevice(device);
-      setStatus("Device Connected ✓");
-    });
-
-    const unsubscribe2 = RTLSDRService.on("deviceAttached", (device) => {
-      setStatus("Device Attached - Scanning...");
-      scanDevices();
-    });
-
-    const unsubscribe3 = RTLSDRService.on("samplesReceived", (data) => {
+    const unsubscribe3 = RTLSDRService.on("samplesReceived", (event) => {
       setSampleCount((prev) => prev + 1);
+      
+      // Throttle UI updates to max ~10fps to avoid lagging
+      const now = Date.now();
+      if (now - lastUpdateTime > 100) {
+        if (event && event.data && event.data.length > 0) {
+          // Take the first 50 samples to display
+          setLatestData(event.data.slice(0, 50));
+        }
+        setLastUpdateTime(now);
+      }
     });
 
     return () => {
-      unsubscribe();
-      unsubscribe2();
       unsubscribe3();
     };
   }, []);
 
-  const scanDevices = useCallback(async () => {
-    try {
-      setLoading(true);
-      setStatus("Scanning for devices...");
-      const foundDevices = await RTLSDRService.scanDevices();
 
-      if (foundDevices.length === 0) {
-        setStatus("No RTL-SDR devices found");
-        Alert.alert("No Devices", "No RTL-SDR devices detected. Please connect one via USB-OTG.");
-      } else {
-        setStatus(`Found ${foundDevices.length} device(s)`);
-        setDevices(foundDevices);
-      }
-    } catch (error) {
-      setStatus("Scan failed: " + error.message);
-      Alert.alert("Scan Error", error.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const handleConnectDevice = async (device) => {
-    try {
-      setLoading(true);
-      setStatus("Connecting to device...");
-      await RTLSDRService.connectDevice(device.name);
-    } catch (error) {
-      setStatus("Connection failed");
-      Alert.alert("Connection Error", error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handlePreset = async (preset) => {
     try {
-      if (!connectedDevice) {
-        Alert.alert("No Device", "Please connect a device first");
+      if (!isReceiving) {
+        Alert.alert("Not Receiving", "Please start receiving first to apply presets");
         return;
       }
 
@@ -147,10 +113,6 @@ const RTLSDRPage = ({ navigation }) => {
 
   const handleStartReceiving = async () => {
     try {
-      if (!connectedDevice) {
-        Alert.alert("No Device", "Please connect a device first");
-        return;
-      }
       setLoading(true);
       setSampleCount(0);
       await RTLSDRService.startReceiving();
@@ -184,8 +146,6 @@ const RTLSDRPage = ({ navigation }) => {
       if (isReceiving) {
         await RTLSDRService.stopReceiving();
       }
-      await RTLSDRService.disconnect();
-      setConnectedDevice(null);
       setIsReceiving(false);
       setStatus("Disconnected");
       setSampleCount(0);
@@ -196,19 +156,7 @@ const RTLSDRPage = ({ navigation }) => {
     }
   };
 
-  // Render device item
-  const renderDeviceItem = ({ item }) => (
-    <TouchableOpacity style={styles.deviceItem} onPress={() => handleConnectDevice(item)} disabled={loading}>
-      <View style={styles.deviceInfo}>
-        <Text style={styles.deviceName}>{item.productName || "Unknown Device"}</Text>
-        <Text style={styles.deviceDetail}>
-          Vendor: {item.vendorId} | Product: {item.productId}
-        </Text>
-        <Text style={styles.deviceDetail}>Serial: {item.serialNumber || "N/A"}</Text>
-      </View>
-      <Text style={styles.connectButton}>Connect →</Text>
-    </TouchableOpacity>
-  );
+
 
   return (
     <ScrollView style={styles.container}>
@@ -222,48 +170,11 @@ const RTLSDRPage = ({ navigation }) => {
       <View style={styles.statusSection}>
         <Text style={styles.statusLabel}>Status:</Text>
         <Text style={[styles.statusText, isReceiving && styles.statusActive]}>{status}</Text>
-        {connectedDevice && <Text style={styles.deviceConnected}>✓ Connected: {connectedDevice.productName}</Text>}
       </View>
-
-      {/* Device Scanning */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Device Scan</Text>
-        <TouchableOpacity style={[styles.button, loading && styles.buttonDisabled]} onPress={scanDevices} disabled={loading}>
-          {loading ? (
-            <>
-              <ActivityIndicator color="#fff" />
-              <Text style={styles.buttonText}>Scanning...</Text>
-            </>
-          ) : (
-            <Text style={styles.buttonText}>Scan for Devices</Text>
-          )}
-        </TouchableOpacity>
-      </View>
-
-      {/* Device List */}
-      {devices.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Available Devices</Text>
-          <FlatList data={devices} renderItem={renderDeviceItem} keyExtractor={(item) => item.name} scrollEnabled={false} />
-        </View>
-      )}
-
-      {/* Presets */}
-      {connectedDevice && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Quick Presets</Text>
-          {presets.map((preset, index) => (
-            <TouchableOpacity key={index} style={styles.presetButton} onPress={() => handlePreset(preset)} disabled={loading}>
-              <Text style={styles.presetButtonText}>{preset.name}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      )}
 
       {/* Configuration Section */}
-      {connectedDevice && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Configuration</Text>
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Configuration</Text>
 
           {/* Frequency */}
           <View style={styles.configGroup}>
@@ -300,13 +211,21 @@ const RTLSDRPage = ({ navigation }) => {
             </View>
             <Text style={styles.hint}>-1 = Auto, 0-49 = Manual</Text>
           </View>
-        </View>
-      )}
+      </View>
+
+      {/* Presets */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Quick Presets</Text>
+        {presets.map((preset, index) => (
+          <TouchableOpacity key={index} style={styles.presetButton} onPress={() => handlePreset(preset)} disabled={loading}>
+            <Text style={styles.presetButtonText}>{preset.name}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
 
       {/* Reception Controls */}
-      {connectedDevice && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Reception</Text>
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Reception</Text>
 
           {!isReceiving ? (
             <TouchableOpacity style={[styles.button, styles.buttonSuccess]} onPress={handleStartReceiving} disabled={loading}>
@@ -321,19 +240,27 @@ const RTLSDRPage = ({ navigation }) => {
                 <Text style={styles.statsLabel}>Samples Received:</Text>
                 <Text style={styles.statsValue}>{sampleCount.toLocaleString()}</Text>
               </View>
+
+              {/* Data Visualization */}
+              {latestData.length > 0 && (
+                <View style={styles.dataVisContainer}>
+                  <Text style={styles.statsLabel}>Real-time Data Stream (Float values)</Text>
+                  <View style={styles.chartBox}>
+                    {latestData.map((val, idx) => {
+                      // Float val is between -1.0 and 1.0. Map it to a height from 0% to 100%
+                      const heightPercent = Math.max(0, Math.min(100, ((val + 1) / 2) * 100));
+                      return (
+                        <View key={idx} style={styles.barColumn}>
+                          <View style={[styles.barValue, { height: `${heightPercent}%`, backgroundColor: val > 0 ? '#4CAF50' : '#2196F3' }]} />
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
             </>
           )}
-        </View>
-      )}
-
-      {/* Disconnect Button */}
-      {connectedDevice && (
-        <View style={styles.section}>
-          <TouchableOpacity style={[styles.button, styles.buttonWarning]} onPress={handleDisconnect} disabled={loading}>
-            <Text style={styles.buttonText}>Disconnect</Text>
-          </TouchableOpacity>
-        </View>
-      )}
+      </View>
 
       {/* Information Section */}
       <View style={styles.section}>
@@ -441,33 +368,7 @@ const styles = StyleSheet.create({
   buttonWarning: {
     backgroundColor: "#ff9800",
   },
-  deviceItem: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: 12,
-    paddingHorizontal: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "#eee",
-  },
-  deviceInfo: {
-    flex: 1,
-  },
-  deviceName: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#333",
-  },
-  deviceDetail: {
-    fontSize: 12,
-    color: "#999",
-    marginTop: 3,
-  },
-  connectButton: {
-    fontSize: 14,
-    color: "#667eea",
-    fontWeight: "600",
-  },
+
   presetButton: {
     backgroundColor: "#f0f4ff",
     padding: 12,
@@ -536,6 +437,31 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     color: "#667eea",
     marginTop: 5,
+  },
+  dataVisContainer: {
+    marginTop: 15,
+    backgroundColor: "#2c3e50",
+    padding: 10,
+    borderRadius: 8,
+  },
+  chartBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    height: 100,
+    marginTop: 10,
+    backgroundColor: '#1a252f',
+    padding: 5,
+    borderRadius: 4,
+  },
+  barColumn: {
+    flex: 1,
+    height: '100%',
+    justifyContent: 'flex-end',
+    marginHorizontal: 1,
+  },
+  barValue: {
+    width: '100%',
+    borderRadius: 2,
   },
   infoBox: {
     backgroundColor: "#f0f4ff",

@@ -93,20 +93,9 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
-        versionName "1.0.0"
+        versionName "1.0.0"    
+    }
 
-    externalNativeBuild {
-            cmake {
-                cppFlags ""
-            }
-        }
-    }
-    externalNativeBuild {
-        cmake {
-            path "src/main/cpp/CMakeLists.txt"
-        }
-    }
-    
     repositories {
         flatDir {
             dirs 'libs'
@@ -199,6 +188,14 @@ dependencies {
     // New MQTT library that supports Android 12+ and Android 13+
     implementation 'androidx.legacy:legacy-support-v4:1.0.0'
     implementation 'com.github.hannesa2:paho.mqtt.android:4.2.4'
+
+    // The RTL-SDR Libraries
+    implementation 'com.github.virginiaprivacycoalition:sdr:0.3.3'
+    implementation 'com.github.virginiaprivacycoalition:androidusb:1.1.2'
+    
+    // Coroutines (required to read data from the Kotlin library in our Java module)
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.6.4'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.6.4'
     
     // HackRF Android library
     implementation(name: 'hackrf_android', ext: 'aar')
