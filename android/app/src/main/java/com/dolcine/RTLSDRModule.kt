@@ -207,8 +207,15 @@ class RTLSDRModule(private val reactContext: ReactApplicationContext) : ReactCon
             throw (lastSetupError ?: IllegalStateException("Failed to initialize SDR device after retries"))
         } catch (e: Exception) {
             sdrDevice = null
+            var extraInfo = ""
+            if (usbInterface is RobustUsbInterface) {
+                val lastErr = (usbInterface as RobustUsbInterface).lastFailedTransferStr
+                if (lastErr != null) {
+                    extraInfo = " (Last transfer error: $lastErr)"
+                }
+            }
             usbInterface = null
-            promise.reject("START_ERROR", "Failed at stage '$stage': ${buildRootErrorMessage(e)}", e)
+            promise.reject("START_ERROR", "Failed at stage '$stage'$extraInfo: ${buildRootErrorMessage(e)}", e)
         }
     }
 

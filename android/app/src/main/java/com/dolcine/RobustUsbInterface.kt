@@ -36,6 +36,8 @@ class RobustUsbInterface(
     override val manufacturerName: String
         get() = device.manufacturerName ?: ""
 
+    var lastFailedTransferStr: String? = null
+
     override fun controlTransfer(
     requestType: Int,
     request: Int,
@@ -57,6 +59,10 @@ class RobustUsbInterface(
             length,
             timeout
         )
+
+        if (result < 0) {
+            lastFailedTransferStr = "reqType=$requestType, req=$request, val=$value, idx=$index, len=$length"
+        }
 
         // Do not throw an exception on result < 0.
         // The RTL-SDR library probes for different tuner chips by attempting I2C writes.
