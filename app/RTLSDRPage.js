@@ -1,19 +1,32 @@
-import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Alert, Dimensions, FlatList, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
-import RTLSDRService from "./RTLSDRService";
+import { useEffect, useRef, useState } from "react";
+import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import TcpSocket from "react-native-tcp-socket";
 
-const { width } = Dimensions.get("window");
+const RTL_TCP_CMD = {
+  SET_FREQUENCY: 0x01,
+  SET_SAMPLE_RATE: 0x02,
+  SET_GAIN_MODE: 0x03,
+  SET_GAIN: 0x04,
+  SET_AGC_MODE: 0x08,
+};
 
-const RTLSDRPage = ({ navigation }) => {
+const RTLSDRPage = () => {
   const [loading, setLoading] = useState(false);
   const [isReceiving, setIsReceiving] = useState(false);
-  const [frequency, setFrequency] = useState("100000000");
+  const [host, setHost] = useState("127.0.0.1");
+  const [port, setPort] = useState("14423");
+  const [frequency, setFrequency] = useState("98000000");
   const [sampleRate, setSampleRate] = useState("2048000");
-  const [gain, setGain] = useState("-1");
+  const [gain, setGain] = useState("30");
   const [status, setStatus] = useState("Ready");
   const [sampleCount, setSampleCount] = useState(0);
   const [latestData, setLatestData] = useState([]);
-  const [lastUpdateTime, setLastUpdateTime] = useState(0);
+
+  const clientRef = useRef(null);
+  const latestChunkRef = useRef(null);
+  const pendingPairsRef = useRef(0);
+  const headerBytesNeededRef = useRef(12);
+  const headerBufferRef = useRef([]);
 
   // Frequency presets
   const presets = [
@@ -23,28 +36,159 @@ const RTLSDRPage = ({ navigation }) => {
     { name: "ISM Band (433.92 MHz)", frequency: 433920000, setup: "quickSetupISMBand" },
   ];
 
-  // Setup event listeners
-  useEffect(() => {
-    const unsubscribe3 = RTLSDRService.on("samplesReceived", (event) => {
-      setSampleCount((prev) => prev + 1);
-      
-      // Throttle UI updates to max ~10fps to avoid lagging
-      const now = Date.now();
-      if (now - lastUpdateTime > 100) {
-        if (event && event.data && event.data.length > 0) {
-          // Take the first 50 samples to display
-          setLatestData(event.data.slice(0, 50));
-        }
-        setLastUpdateTime(now);
+  const formatHz = (hz) => {
+    if (!Number.isFinite(hz)) {
+      return "Invalid";
+    }
+
+    if (hz >= 1_000_000_000) {
+      return `${(hz / 1_000_000_000).toFixed(3)} GHz`;
+    }
+    if (hz >= 1_000_000) {
+      return `${(hz / 1_000_000).toFixed(3)} MHz`;
+    }
+    if (hz >= 1_000) {
+      return `${(hz / 1_000).toFixed(3)} kHz`;
+    }
+
+    return `${hz} Hz`;
+  };
+
+  const makeCommandPacket = (command, value) => {
+    const safeValue = value >>> 0;
+    return Uint8Array.from([command & 0xff, (safeValue >>> 24) & 0xff, (safeValue >>> 16) & 0xff, (safeValue >>> 8) & 0xff, safeValue & 0xff]);
+  };
+
+  const sendCommand = (command, value) => {
+    if (!clientRef.current) {
+      throw new Error("Not connected to RTL-TCP server");
+    }
+    clientRef.current.write(makeCommandPacket(command, value));
+  };
+
+  const applyCurrentTunerConfig = () => {
+    const freq = Number.parseInt(frequency, 10);
+    const rate = Number.parseInt(sampleRate, 10);
+    const gainValue = Number.parseFloat(gain);
+
+    if (!Number.isFinite(freq) || freq <= 0) {
+      throw new Error("Invalid frequency");
+    }
+    if (!Number.isFinite(rate) || rate <= 0) {
+      throw new Error("Invalid sample rate");
+    }
+    if (!Number.isFinite(gainValue)) {
+      throw new Error("Invalid gain value");
+    }
+
+    sendCommand(RTL_TCP_CMD.SET_FREQUENCY, freq);
+    sendCommand(RTL_TCP_CMD.SET_SAMPLE_RATE, rate);
+
+    if (gainValue === -1) {
+      sendCommand(RTL_TCP_CMD.SET_GAIN_MODE, 0);
+      sendCommand(RTL_TCP_CMD.SET_AGC_MODE, 1);
+    } else {
+      sendCommand(RTL_TCP_CMD.SET_AGC_MODE, 0);
+      sendCommand(RTL_TCP_CMD.SET_GAIN_MODE, 1);
+      sendCommand(RTL_TCP_CMD.SET_GAIN, Math.round(gainValue * 10));
+    }
+  };
+
+  const processBufferedData = () => {
+    if (!clientRef.current || !latestChunkRef.current) {
+      return;
+    }
+
+    const chunk = Uint8Array.from(latestChunkRef.current);
+    latestChunkRef.current = null;
+
+    if (chunk.length === 0) {
+      return;
+    }
+
+    if (pendingPairsRef.current > 0) {
+      setSampleCount((prev) => prev + pendingPairsRef.current);
+      pendingPairsRef.current = 0;
+    }
+
+    let offset = 0;
+
+    if (headerBytesNeededRef.current > 0) {
+      const toCopy = Math.min(headerBytesNeededRef.current, chunk.length);
+      for (let i = 0; i < toCopy; i += 1) {
+        headerBufferRef.current.push(chunk[i]);
       }
-    });
+      headerBytesNeededRef.current -= toCopy;
+      offset = toCopy;
+
+      if (headerBytesNeededRef.current === 0) {
+        const magic = String.fromCharCode(headerBufferRef.current[0], headerBufferRef.current[1], headerBufferRef.current[2], headerBufferRef.current[3]);
+        setStatus(magic === "RTL0" ? "Connected and receiving IQ stream" : `Unexpected header: ${magic}`);
+      }
+    }
+
+    if (offset >= chunk.length) {
+      return;
+    }
+
+    const iqPairCount = Math.floor((chunk.length - offset) / 2);
+    if (iqPairCount <= 0) {
+      return;
+    }
+
+    const display = [];
+    const maxPairs = Math.min(30, iqPairCount);
+    for (let i = 0; i < maxPairs; i += 1) {
+      const iByte = chunk[offset + i * 2];
+      const qByte = chunk[offset + i * 2 + 1];
+      const iNorm = (iByte - 127.5) / 127.5;
+      const qNorm = (qByte - 127.5) / 127.5;
+      display.push(Math.sqrt(iNorm * iNorm + qNorm * qNorm));
+    }
+
+    if (display.length > 0) {
+      const peak = Math.max(...display, 0.0001);
+      setLatestData(display.map((value) => value / peak));
+    }
+  };
+
+  const cleanupSocket = (nextStatus) => {
+    if (clientRef.current) {
+      clientRef.current.removeAllListeners();
+      clientRef.current.destroy();
+      clientRef.current = null;
+    }
+
+    latestChunkRef.current = null;
+    pendingPairsRef.current = 0;
+    headerBytesNeededRef.current = 12;
+    headerBufferRef.current = [];
+    setIsReceiving(false);
+    setLatestData([]);
+    setSampleCount(0);
+    if (nextStatus) {
+      setStatus(nextStatus);
+    }
+  };
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      processBufferedData();
+    }, 120);
 
     return () => {
-      unsubscribe3();
+      clearInterval(interval);
+      if (clientRef.current) {
+        clientRef.current.removeAllListeners();
+        clientRef.current.destroy();
+        clientRef.current = null;
+      }
+      headerBytesNeededRef.current = 12;
+      headerBufferRef.current = [];
+      latestChunkRef.current = null;
+      pendingPairsRef.current = 0;
     };
   }, []);
-
-
 
   const handlePreset = async (preset) => {
     try {
@@ -55,12 +199,10 @@ const RTLSDRPage = ({ navigation }) => {
 
       setLoading(true);
       setStatus("Applying preset...");
-      const methodName = preset.setup;
-      if (RTLSDRService[methodName]) {
-        const result = await RTLSDRService[methodName]();
-        setStatus("✓ " + result);
-        setFrequency(preset.frequency.toString());
-      }
+      const presetFrequency = preset.frequency;
+      setFrequency(presetFrequency.toString());
+      sendCommand(RTL_TCP_CMD.SET_FREQUENCY, presetFrequency);
+      setStatus(`Preset applied: ${preset.name}`);
     } catch (error) {
       setStatus("Preset failed");
       Alert.alert("Error", error.message);
@@ -72,9 +214,12 @@ const RTLSDRPage = ({ navigation }) => {
   const handleSetFrequency = async () => {
     try {
       setLoading(true);
-      const freq = parseInt(frequency);
-      await RTLSDRService.setFrequency(freq);
-      setStatus(`Frequency: ${RTLSDRService.formatFrequency(freq)}`);
+      const freq = Number.parseInt(frequency, 10);
+      if (!Number.isFinite(freq) || freq <= 0) {
+        throw new Error("Enter a valid frequency in Hz");
+      }
+      sendCommand(RTL_TCP_CMD.SET_FREQUENCY, freq);
+      setStatus(`Frequency: ${formatHz(freq)}`);
     } catch (error) {
       setStatus("Frequency error");
       Alert.alert("Error", error.message);
@@ -86,9 +231,12 @@ const RTLSDRPage = ({ navigation }) => {
   const handleSetSampleRate = async () => {
     try {
       setLoading(true);
-      const rate = parseInt(sampleRate);
-      await RTLSDRService.setSampleRate(rate);
-      setStatus(`Sample Rate: ${RTLSDRService.formatFrequency(rate)}`);
+      const rate = Number.parseInt(sampleRate, 10);
+      if (!Number.isFinite(rate) || rate <= 0) {
+        throw new Error("Enter a valid sample rate in Hz");
+      }
+      sendCommand(RTL_TCP_CMD.SET_SAMPLE_RATE, rate);
+      setStatus(`Sample Rate: ${formatHz(rate)}`);
     } catch (error) {
       setStatus("Sample rate error");
       Alert.alert("Error", error.message);
@@ -100,9 +248,21 @@ const RTLSDRPage = ({ navigation }) => {
   const handleSetGain = async () => {
     try {
       setLoading(true);
-      const gainValue = parseInt(gain);
-      await RTLSDRService.setGain(gainValue);
-      setStatus(`Gain: ${gainValue === -1 ? "Auto" : gainValue}`);
+      const gainValue = Number.parseFloat(gain);
+      if (!Number.isFinite(gainValue)) {
+        throw new Error("Enter -1 for auto or a numeric gain value in dB");
+      }
+
+      if (gainValue === -1) {
+        sendCommand(RTL_TCP_CMD.SET_GAIN_MODE, 0);
+        sendCommand(RTL_TCP_CMD.SET_AGC_MODE, 1);
+        setStatus("Gain: Auto");
+      } else {
+        sendCommand(RTL_TCP_CMD.SET_AGC_MODE, 0);
+        sendCommand(RTL_TCP_CMD.SET_GAIN_MODE, 1);
+        sendCommand(RTL_TCP_CMD.SET_GAIN, Math.round(gainValue * 10));
+        setStatus(`Gain: ${gainValue} dB`);
+      }
     } catch (error) {
       setStatus("Gain error");
       Alert.alert("Error", error.message);
@@ -114,23 +274,53 @@ const RTLSDRPage = ({ navigation }) => {
   const handleStartReceiving = async () => {
     try {
       setLoading(true);
-      setSampleCount(0);
-      await RTLSDRService.startReceiving();
 
-      // Configure tuner after the device is running; some drivers fail if configured too early.
-      try {
-        const freq = parseInt(frequency, 10);
-        const rate = parseInt(sampleRate, 10);
-        const gainValue = parseInt(gain, 10);
-        await RTLSDRService.setFrequency(freq);
-        await RTLSDRService.setSampleRate(rate);
-        await RTLSDRService.setGain(gainValue);
-      } catch (configError) {
-        console.warn("RTL-SDR started but tuner configuration failed:", configError);
+      if (clientRef.current) {
+        cleanupSocket();
       }
 
-      setIsReceiving(true);
-      setStatus(" Receiving signals...");
+      const parsedPort = Number.parseInt(port, 10);
+      if (!Number.isFinite(parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
+        throw new Error("Enter a valid port number (1-65535)");
+      }
+
+      if (!host.trim()) {
+        throw new Error("Enter a valid host or IP address");
+      }
+
+      setSampleCount(0);
+      setLatestData([]);
+      headerBytesNeededRef.current = 12;
+      headerBufferRef.current = [];
+      latestChunkRef.current = null;
+      pendingPairsRef.current = 0;
+      setStatus(`Connecting to ${host.trim()}:${parsedPort}...`);
+
+      const client = TcpSocket.createConnection({ host: host.trim(), port: parsedPort }, () => {
+        setIsReceiving(true);
+        setStatus("Connected. Waiting for RTL0 header...");
+        try {
+          applyCurrentTunerConfig();
+        } catch (configError) {
+          console.warn("Connected but failed to apply initial tuner config", configError);
+          setStatus("Connected (config partially failed)");
+        }
+      });
+
+      clientRef.current = client;
+
+      client.on("data", (data) => {
+        latestChunkRef.current = data;
+        pendingPairsRef.current += Math.floor(data.length / 2);
+      });
+      client.on("error", (socketError) => {
+        console.warn("RTL-TCP socket error", socketError);
+        cleanupSocket("Socket error");
+        Alert.alert("Socket Error", socketError?.message || "Unknown network error");
+      });
+      client.on("close", () => {
+        cleanupSocket("Connection closed");
+      });
     } catch (error) {
       setStatus("Receive error");
       Alert.alert("Error", error.message);
@@ -142,9 +332,7 @@ const RTLSDRPage = ({ navigation }) => {
   const handleStopReceiving = async () => {
     try {
       setLoading(true);
-      await RTLSDRService.stopReceiving();
-      setIsReceiving(false);
-      setStatus("Stopped");
+      cleanupSocket("Stopped");
     } catch (error) {
       setStatus("Stop error");
       Alert.alert("Error", error.message);
@@ -156,20 +344,15 @@ const RTLSDRPage = ({ navigation }) => {
   const handleDisconnect = async () => {
     try {
       setLoading(true);
-      if (isReceiving) {
-        await RTLSDRService.stopReceiving();
-      }
-      setIsReceiving(false);
-      setStatus("Disconnected");
+      cleanupSocket("Disconnected");
       setSampleCount(0);
+      setLatestData([]);
     } catch (error) {
       Alert.alert("Error", error.message);
     } finally {
       setLoading(false);
     }
   };
-
-
 
   return (
     <ScrollView style={styles.container}>
@@ -189,41 +372,52 @@ const RTLSDRPage = ({ navigation }) => {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Configuration</Text>
 
-          {/* Frequency */}
-          <View style={styles.configGroup}>
-            <Text style={styles.configLabel}>Center Frequency (Hz)</Text>
-            <View style={styles.inputGroup}>
-              <TextInput style={styles.input} value={frequency} onChangeText={setFrequency} placeholder="100000000" keyboardType="numeric" />
-              <TouchableOpacity style={styles.smallButton} onPress={handleSetFrequency} disabled={loading}>
-                <Text style={styles.smallButtonText}>Set</Text>
-              </TouchableOpacity>
-            </View>
-            <Text style={styles.hint}>Range: 24 MHz - 1.7 GHz</Text>
-          </View>
+        <View style={styles.configGroup}>
+          <Text style={styles.configLabel}>RTL-TCP Host</Text>
+          <TextInput style={styles.input} value={host} onChangeText={setHost} placeholder="127.0.0.1" autoCapitalize="none" autoCorrect={false} editable={!isReceiving} />
+          <Text style={styles.hint}>Use 127.0.0.1 on same device, or phone IP over Wi-Fi</Text>
+        </View>
 
-          {/* Sample Rate */}
-          <View style={styles.configGroup}>
-            <Text style={styles.configLabel}>Sample Rate (Hz)</Text>
-            <View style={styles.inputGroup}>
-              <TextInput style={styles.input} value={sampleRate} onChangeText={setSampleRate} placeholder="2048000" keyboardType="numeric" />
-              <TouchableOpacity style={styles.smallButton} onPress={handleSetSampleRate} disabled={loading}>
-                <Text style={styles.smallButtonText}>Set</Text>
-              </TouchableOpacity>
-            </View>
-            <Text style={styles.hint}>Common: 2048000, 1024000</Text>
-          </View>
+        <View style={styles.configGroup}>
+          <Text style={styles.configLabel}>RTL-TCP Port</Text>
+          <TextInput style={styles.input} value={port} onChangeText={setPort} placeholder="14423" keyboardType="numeric" editable={!isReceiving} />
+        </View>
 
-          {/* Gain */}
-          <View style={styles.configGroup}>
-            <Text style={styles.configLabel}>Tuner Gain (dB)</Text>
-            <View style={styles.inputGroup}>
-              <TextInput style={styles.input} value={gain} onChangeText={setGain} placeholder="-1" keyboardType="numeric" />
-              <TouchableOpacity style={styles.smallButton} onPress={handleSetGain} disabled={loading}>
-                <Text style={styles.smallButtonText}>Set</Text>
-              </TouchableOpacity>
-            </View>
-            <Text style={styles.hint}>-1 = Auto, 0-49 = Manual</Text>
+        {/* Frequency */}
+        <View style={styles.configGroup}>
+          <Text style={styles.configLabel}>Center Frequency (Hz)</Text>
+          <View style={styles.inputGroup}>
+            <TextInput style={styles.input} value={frequency} onChangeText={setFrequency} placeholder="100000000" keyboardType="numeric" />
+            <TouchableOpacity style={styles.smallButton} onPress={handleSetFrequency} disabled={loading}>
+              <Text style={styles.smallButtonText}>Set</Text>
+            </TouchableOpacity>
           </View>
+          <Text style={styles.hint}>Range: 24 MHz - 1.7 GHz</Text>
+        </View>
+
+        {/* Sample Rate */}
+        <View style={styles.configGroup}>
+          <Text style={styles.configLabel}>Sample Rate (Hz)</Text>
+          <View style={styles.inputGroup}>
+            <TextInput style={styles.input} value={sampleRate} onChangeText={setSampleRate} placeholder="2048000" keyboardType="numeric" />
+            <TouchableOpacity style={styles.smallButton} onPress={handleSetSampleRate} disabled={loading}>
+              <Text style={styles.smallButtonText}>Set</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.hint}>Common: 2048000, 1024000</Text>
+        </View>
+
+        {/* Gain */}
+        <View style={styles.configGroup}>
+          <Text style={styles.configLabel}>Tuner Gain (dB)</Text>
+          <View style={styles.inputGroup}>
+            <TextInput style={styles.input} value={gain} onChangeText={setGain} placeholder="-1" keyboardType="numeric" />
+            <TouchableOpacity style={styles.smallButton} onPress={handleSetGain} disabled={loading}>
+              <Text style={styles.smallButtonText}>Set</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.hint}>-1 = Auto, 0-49 = Manual</Text>
+        </View>
       </View>
 
       {/* Presets */}
@@ -240,39 +434,42 @@ const RTLSDRPage = ({ navigation }) => {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Reception</Text>
 
-          {!isReceiving ? (
-            <TouchableOpacity style={[styles.button, styles.buttonSuccess]} onPress={handleStartReceiving} disabled={loading}>
-              <Text style={styles.buttonText}>Start Receiving</Text>
+        {!isReceiving ? (
+          <TouchableOpacity style={[styles.button, styles.buttonSuccess]} onPress={handleStartReceiving} disabled={loading}>
+            <Text style={styles.buttonText}>Start Receiving</Text>
+          </TouchableOpacity>
+        ) : (
+          <>
+            <TouchableOpacity style={[styles.button, styles.buttonDanger]} onPress={handleStopReceiving} disabled={loading}>
+              <Text style={styles.buttonText}>Stop Receiving</Text>
             </TouchableOpacity>
-          ) : (
-            <>
-              <TouchableOpacity style={[styles.button, styles.buttonDanger]} onPress={handleStopReceiving} disabled={loading}>
-                <Text style={styles.buttonText}>Stop Receiving</Text>
-              </TouchableOpacity>
-              <View style={styles.statsBox}>
-                <Text style={styles.statsLabel}>Samples Received:</Text>
-                <Text style={styles.statsValue}>{sampleCount.toLocaleString()}</Text>
-              </View>
+            <TouchableOpacity style={[styles.button, styles.buttonWarning]} onPress={handleDisconnect} disabled={loading}>
+              <Text style={styles.buttonText}>Disconnect</Text>
+            </TouchableOpacity>
+            <View style={styles.statsBox}>
+              <Text style={styles.statsLabel}>Samples Received:</Text>
+              <Text style={styles.statsValue}>{sampleCount.toLocaleString()}</Text>
+            </View>
 
-              {/* Data Visualization */}
-              {latestData.length > 0 && (
-                <View style={styles.dataVisContainer}>
-                  <Text style={styles.statsLabel}>Real-time Data Stream (Float values)</Text>
-                  <View style={styles.chartBox}>
-                    {latestData.map((val, idx) => {
-                      // Float val is between -1.0 and 1.0. Map it to a height from 0% to 100%
-                      const heightPercent = Math.max(0, Math.min(100, ((val + 1) / 2) * 100));
-                      return (
-                        <View key={idx} style={styles.barColumn}>
-                          <View style={[styles.barValue, { height: `${heightPercent}%`, backgroundColor: val > 0 ? '#4CAF50' : '#2196F3' }]} />
-                        </View>
-                      );
-                    })}
-                  </View>
+            {/* Data Visualization */}
+            {latestData.length > 0 && (
+              <View style={styles.dataVisContainer}>
+                <Text style={styles.statsLabel}>Real-time IQ Magnitude</Text>
+                <View style={styles.chartBox}>
+                  <View style={styles.midLine} />
+                  {latestData.slice(0, 30).map((val, idx) => {
+                    const heightPercent = Math.max(0, Math.min(100, val * 100));
+                    return (
+                      <View key={idx} style={styles.barColumn}>
+                        <View style={[styles.barValue, { height: `${heightPercent}%`, backgroundColor: val > 0.7 ? "#00c853" : val > 0.4 ? "#4CAF50" : "#03A9F4" }]} />
+                      </View>
+                    );
+                  })}
                 </View>
-              )}
-            </>
-          )}
+              </View>
+            )}
+          </>
+        )}
       </View>
 
       {/* Information Section */}
@@ -458,22 +655,32 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   chartBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+    flexDirection: "row",
+    alignItems: "flex-end",
     height: 100,
     marginTop: 10,
-    backgroundColor: '#1a252f',
+    backgroundColor: "#1a252f",
     padding: 5,
     borderRadius: 4,
+    overflow: "hidden",
+    position: "relative",
+  },
+  midLine: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    top: "50%",
+    height: 1,
+    backgroundColor: "#5d6d79",
   },
   barColumn: {
     flex: 1,
-    height: '100%',
-    justifyContent: 'flex-end',
+    height: "100%",
+    justifyContent: "flex-end",
     marginHorizontal: 1,
   },
   barValue: {
-    width: '100%',
+    width: "100%",
     borderRadius: 2,
   },
   infoBox: {
