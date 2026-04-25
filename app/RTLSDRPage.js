@@ -26,7 +26,7 @@ const RTLSDRPage = () => {
   const [host, setHost] = useState("127.0.0.1");
   const [port, setPort] = useState("14423");
   const [frequency, setFrequency] = useState("98000000");
-  const [sampleRate, setSampleRate] = useState("2048000");
+  const [sampleRate, setSampleRate] = useState("256000");
   const [gain, setGain] = useState("30");
   const [status, setStatus] = useState("Ready");
   const [sampleCount, setSampleCount] = useState(0);
@@ -506,12 +506,12 @@ const RTLSDRPage = () => {
         <View style={styles.configGroup}>
           <Text style={styles.configLabel}>Sample Rate (Hz)</Text>
           <View style={styles.inputGroup}>
-            <TextInput style={styles.input} value={sampleRate} onChangeText={setSampleRate} placeholder="2048000" keyboardType="numeric" />
+            <TextInput style={styles.input} value={sampleRate} onChangeText={setSampleRate} placeholder="256000" keyboardType="numeric" />
             <TouchableOpacity style={styles.smallButton} onPress={handleSetSampleRate} disabled={loading}>
               <Text style={styles.smallButtonText}>Set</Text>
             </TouchableOpacity>
           </View>
-          <Text style={styles.hint}>Common: 2048000, 1024000</Text>
+          <Text style={styles.hint}>Common: 1024000, 256000</Text>
         </View>
 
         {/* Gain */}
