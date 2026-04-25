@@ -45,6 +45,9 @@ class RobustUsbInterface(
     length: Int,
     timeout: Int,
 ): Int {
+    // If bytes is empty but length is > 0, we should pass a properly sized array,
+    // but the library passes the array itself.
+    // Ensure we do not pass an empty array if length is > 0, though the library should handle this.
     val result = connection.controlTransfer(
             requestType,
             request,
@@ -55,12 +58,10 @@ class RobustUsbInterface(
             timeout
         )
 
-        if (result < 0) {
-            throw IOException(
-                "controlTransfer failed (result=$result, reqType=$requestType, req=$request, value=$value, index=$index)"
-            )
-        }
-
+        // Do not throw an exception on result < 0.
+        // The RTL-SDR library probes for different tuner chips by attempting I2C writes.
+        // If a tuner chip is not present, the I2C write is NACK'd, causing the USB transfer to stall
+        // and return -1. The library expects this -1 to know the tuner is absent.
         return result
     }
 
