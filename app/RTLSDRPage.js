@@ -116,6 +116,19 @@ const RTLSDRPage = ({ navigation }) => {
       setLoading(true);
       setSampleCount(0);
       await RTLSDRService.startReceiving();
+
+      // Configure tuner after the device is running; some drivers fail if configured too early.
+      try {
+        const freq = parseInt(frequency, 10);
+        const rate = parseInt(sampleRate, 10);
+        const gainValue = parseInt(gain, 10);
+        await RTLSDRService.setFrequency(freq);
+        await RTLSDRService.setSampleRate(rate);
+        await RTLSDRService.setGain(gainValue);
+      } catch (configError) {
+        console.warn("RTL-SDR started but tuner configuration failed:", configError);
+      }
+
       setIsReceiving(true);
       setStatus(" Receiving signals...");
     } catch (error) {
