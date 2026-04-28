@@ -197,6 +197,9 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.6.4'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.6.4'
     
+    // JTransforms FFT library for spectrum analysis
+    implementation 'com.github.wendykierp:JTransforms:3.1'
+    
     // HackRF Android library
     implementation(name: 'hackrf_android', ext: 'aar')
     

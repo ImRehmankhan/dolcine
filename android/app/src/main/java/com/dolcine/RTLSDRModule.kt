@@ -1,372 +1,390 @@
 package com.dolcine
 
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.hardware.usb.UsbDevice
-import android.hardware.usb.UsbDeviceConnection
-import android.hardware.usb.UsbManager
-import android.os.Build
-import android.os.SystemClock
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
-import com.virginiaprivacy.drivers.sdr.RTLDevice
-import com.virginiaprivacy.drivers.sdr.Tuner
-import com.virginiaprivacy.drivers.sdr.r2xx.R82XX
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collect
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import kotlin.math.min
+import kotlin.math.sqrt
+import org.jtransforms.fft.DoubleFFT_1D
+import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.PI
 
-class RTLSDRModule(private val reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
-
-    companion object {
-        private const val ACTION_USB_PERMISSION = "com.dolcine.USB_PERMISSION"
-    }
-
-    private val usbManager: UsbManager = reactContext.getSystemService(Context.USB_SERVICE) as UsbManager
-    private var pendingPromise: Promise? = null
-    private var sdrDevice: RTLDevice? = null
-    private var usbInterface: RobustUsbInterface? = null
-    private var readJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    private val permissionReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (ACTION_USB_PERMISSION == intent.action) {
-                synchronized(this@RTLSDRModule) {
-                    val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                    }
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    
-                    pendingPromise?.let { promise ->
-                        val targetDevice = device ?: findRtlDevice()
-                        val hasPermission = targetDevice != null && usbManager.hasPermission(targetDevice)
-
-                        if ((granted && targetDevice != null) || hasPermission) {
-                            startSdr(targetDevice!!, promise)
-                        } else {
-                            promise.reject("PERMISSION_DENIED", "USB Permission denied by user or system")
-                        }
-                        pendingPromise = null
-                    }
-                }
-            }
-        }
-    }
-
-    init {
-        val filter = IntentFilter(ACTION_USB_PERMISSION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            reactContext.registerReceiver(permissionReceiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            reactContext.registerReceiver(permissionReceiver, filter)
-        }
-    }
+class RTLSDRModule(private val reactContext: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactContext) {
 
     override fun getName() = "RTLSDRModule"
 
+    companion object {
+        private const val TCP_CMD_SET_FREQUENCY = 0x01
+        private const val TCP_CMD_SET_SAMPLE_RATE = 0x02
+        private const val TCP_CMD_SET_GAIN_MODE = 0x03
+        private const val TCP_CMD_SET_GAIN = 0x04
+        private const val TCP_CMD_SET_AGC_MODE = 0x08
+       private const val EVENT_SPECTRUM = "onSpectrum"
+        private const val EVENT_TCP_SPECTRUM = "onTcpSpectrumData"
+        private const val EVENT_TCP_STATUS = "onTcpStatus"
+        private const val EVENT_TCP_ERROR = "onTcpError"
+    }
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    private var tcpJob: Job? = null
+    private var socket: Socket? = null
+    private var input: InputStream? = null
+    private var output: OutputStream? = null
+    private val ioLock = Any()
+
+    // Processing state
+    private var headerBytesNeeded = 12
+    private val headerBuffer = ByteArray(12)
+    private var headerOffset = 0
+
+    private val downsampled = ArrayList<Float>()
+    private var lastEmitMs = 0L
+    private var lastSpectrumEmitMs = 0L
+    private var previousSpectrum: DoubleArray? = null
+    private var samplePairsSinceEmit = 0
+    private var oddByte: Int? = null
+    private var downsampleCounter = 0
+
+    // FFT processing
+    data class IQ(val i: Float, val q: Float)
+
+    private val iqBuffer = ArrayList<IQ>(1024)
+
+    // Required for RN events
+    @ReactMethod fun addListener(eventName: String?) {}
+    @ReactMethod fun removeListeners(count: Int) {}
+
+    // =========================
+    // START TCP STREAM
+    // =========================
     @ReactMethod
-    fun startReceiving(promise: Promise) {
-        if (sdrDevice != null) {
-            promise.resolve("Already receiving")
+    fun startTcpStream(
+        host: String,
+        port: Int,
+        frequency: Int,
+        sampleRate: Int,
+        gain: Double,
+        promise: Promise
+    ) {
+        if (tcpJob?.isActive == true) {
+            promise.reject("TCP_ALREADY_RUNNING", "Already running")
             return
         }
 
-        val device = findRtlDeviceWithRetry()
-        if (device == null) {
-            promise.reject("DEVICE_NOT_FOUND", buildNoDeviceMessage())
-            return
-        }
-
-        if (usbManager.hasPermission(device)) {
-            startSdr(device, promise)
-        } else {
-            if (pendingPromise != null) {
-                promise.reject("PERMISSION_REQUEST_IN_PROGRESS", "USB permission request already in progress")
-                return
-            }
-
-            pendingPromise = promise
+        tcpJob = scope.launch {
+            var promiseResolved = false
             try {
-                val permissionRequestIntent = Intent(ACTION_USB_PERMISSION)
-                val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
+                val newSocket = Socket()
+                newSocket.connect(InetSocketAddress(host, port), 5000)
+                newSocket.tcpNoDelay = true
+                newSocket.keepAlive = true
+                socket = newSocket
+                input = socket!!.getInputStream()
+                output = socket!!.getOutputStream()
 
-                val permissionIntent = PendingIntent.getBroadcast(
-                    reactContext,
-                    0,
-                    permissionRequestIntent,
-                    pendingIntentFlags
-                )
+                resetState()
 
-                usbManager.requestPermission(device, permissionIntent)
+                sendConfig(frequency, sampleRate, gain)
+                emitStatus("Connected")
+
+                withContext(Dispatchers.Main) {
+                    promise.resolve("Started")
+                }
+                promiseResolved = true
+
+                val buffer = ByteArray(16384)
+
+                while (isActive) {
+                    val read = input!!.read(buffer)
+                    if (read <= 0) break
+                    processChunk(buffer, read)
+                }
+
+                emitStatus("Disconnected")
+
             } catch (e: Exception) {
-                pendingPromise = null
-                promise.reject("PERMISSION_REQUEST_ERROR", e.message ?: "Failed to request USB permission")
-            }
-        }
-    }
-
-    private fun startSdr(device: UsbDevice, promise: Promise) {
-        var stage = "open-usb"
-        var detectedTuner: Tuner? = null
-        var forcedR82Fallback = false
-        try {
-            stage = "preflight-usb"
-            
-
-            var sdr: RTLDevice? = null
-            var lastSetupError: Exception? = null
-
-            for (attempt in 1..3) {
-                try {
-                    stage = "open-usb (attempt $attempt)"
-                    usbInterface?.releaseUsbDevice()
-                    usbInterface = RobustUsbInterface(reactContext, device)
-
-                    stage = "reset-usb"
-                    val connection = usbInterface?.getRawConnection()
-                        ?: throw IllegalStateException("USB connection not available after opening device")
-                    connection.controlTransfer(0x40, 0x01, 0x0000, 0x0000, null, 0, 1000)
-                    SystemClock.sleep(100)
-                    connection.controlTransfer(0x40, 0x01, 0x0001, 0x0000, null, 0, 1000)
-                    SystemClock.sleep(500)
-
-                    stage = "create-rtl-device"
-                    sdr = RTLDevice(usbInterface!!)
-
-                    SystemClock.sleep(500)
-
-                    stage = "detect-tuner"
-                    detectedTuner = sdr.tunerChip
-                    val isR82Family = detectedTuner == Tuner.RTLSDR_TUNER_R820T || detectedTuner == Tuner.RTLSDR_TUNER_R828D
-
-                    stage = "claim-interface"
-                    usbInterface?.claimInterface()
-
-                    stage = "configure-tuner"
-                    sdr.tunableDevice = R82XX(sdr)
-                    if (!isR82Family) {
-                        forcedR82Fallback = true
-                    }
-
-                    stage = "setup-device"
-                    try {
-                        sdr.setup()
-                    } catch (setupError: Exception) {
-                        if (!isR82Family) {
-                            throw IllegalStateException(
-                                "Detected tuner $detectedTuner. This app build only includes R82XX tuner implementation.",
-                                setupError
-                            )
-                        }
-                        throw setupError
-                    }
-
-                    stage = "start-read-loop"
-                    sdrDevice = sdr
-
-                    readJob = scope.launch {
-                        try {
-                            sdr.rawFlow.collect { bytes ->
-                                sendToReact(bytes)
-                            }
-                        } finally {
-                            sdr.stop()
-                        }
-                    }
-
-                    val startMessage = if (forcedR82Fallback) {
-                        "Started successfully (fallback mode for detected tuner $detectedTuner)"
-                    } else {
-                        "Started successfully"
-                    }
-
-                    promise.resolve(startMessage)
-                    return
-                } catch (setupAttemptError: Exception) {
-                    lastSetupError = setupAttemptError
-                    sdrDevice = null
-                    try {
-                        usbInterface?.releaseUsbDevice()
-                    } catch (_: Exception) {
-                    }
-                    usbInterface = null
-
-                    if (attempt < 3) {
-                        SystemClock.sleep(220)
+                emitError(e.message ?: "Error")
+                if (!promiseResolved) {
+                    withContext(Dispatchers.Main) {
+                        promise.reject("TCP_ERROR", e)
                     }
                 }
+            } finally {
+                close()
             }
+        }
+    }
 
-            throw (lastSetupError ?: IllegalStateException("Failed to initialize SDR device after retries"))
+    // =========================
+    // STOP
+    // =========================
+    @ReactMethod
+    fun stopTcpStream(promise: Promise) {
+        tcpJob?.cancel()
+        close()
+        promise.resolve("Stopped")
+    }
+
+    // =========================
+    // COMMANDS
+    // =========================
+    @ReactMethod
+    fun setTcpFrequency(freq: Int, promise: Promise) {
+        try {
+            sendCommand(TCP_CMD_SET_FREQUENCY, freq)
+            promise.resolve(true)
         } catch (e: Exception) {
-            sdrDevice = null
-            var extraInfo = ""
-            if (usbInterface is RobustUsbInterface) {
-                val lastErr = (usbInterface as RobustUsbInterface).lastFailedTransferStr
-                if (lastErr != null) {
-                    extraInfo = " (Last transfer error: $lastErr)"
-                }
+            promise.reject("TCP_CMD_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun setTcpSampleRate(rate: Int, promise: Promise) {
+        try {
+            sendCommand(TCP_CMD_SET_SAMPLE_RATE, rate)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("TCP_CMD_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun setTcpGain(gain: Double, promise: Promise) {
+        try {
+            applyGain(gain)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("TCP_CMD_ERROR", e.message, e)
+        }
+    }
+
+    // =========================
+    // TCP COMMAND SENDER
+    // =========================
+    private fun sendCommand(cmd: Int, value: Int) {
+        synchronized(ioLock) {
+            val out = output ?: throw IllegalStateException("TCP stream is not connected")
+            val v = value.toLong() and 0xFFFFFFFFL
+
+            val packet = byteArrayOf(
+                cmd.toByte(),
+                (v shr 24).toByte(),
+                (v shr 16).toByte(),
+                (v shr 8).toByte(),
+                v.toByte()
+            )
+
+            out.write(packet)
+            out.flush()
+        }
+    }
+
+    private fun sendConfig(freq: Int, rate: Int, gain: Double) {
+        sendCommand(TCP_CMD_SET_FREQUENCY, freq)
+        sendCommand(TCP_CMD_SET_SAMPLE_RATE, rate)
+        applyGain(gain)
+    }
+
+    private fun applyGain(gain: Double) {
+        if (gain == -1.0) {
+            sendCommand(TCP_CMD_SET_GAIN_MODE, 0)
+            sendCommand(TCP_CMD_SET_AGC_MODE, 1)
+        } else {
+            sendCommand(TCP_CMD_SET_AGC_MODE, 0)
+            sendCommand(TCP_CMD_SET_GAIN_MODE, 1)
+            sendCommand(TCP_CMD_SET_GAIN, (gain * 10).toInt())
+        }
+    }
+
+    // =========================
+    // PROCESS IQ DATA
+    // =========================
+    private fun processChunk(buffer: ByteArray, length: Int) {
+        var i = 0
+
+        // Read RTL header
+        if (headerBytesNeeded > 0) {
+            val copy = min(headerBytesNeeded, length)
+            System.arraycopy(buffer, 0, headerBuffer, headerOffset, copy)
+            headerOffset += copy
+            headerBytesNeeded -= copy
+            i += copy
+
+            if (headerBytesNeeded == 0) {
+                val magic = String(headerBuffer, 0, 4, StandardCharsets.US_ASCII)
+                emitStatus("Header: $magic")
             }
-            usbInterface = null
-            promise.reject("START_ERROR", "Failed at stage '$stage'$extraInfo: ${buildRootErrorMessage(e)}", e)
-        }
-    }
-
-    private fun preflightUsbClaim(device: UsbDevice) {
-        val connection: UsbDeviceConnection = usbManager.openDevice(device)
-            ?: throw IllegalStateException("Android could not open USB device. Check OTG adapter, power, and permission dialog.")
-
-        try {
-            val usbInterface = device.getInterface(0)
-            val claimed = connection.claimInterface(usbInterface, true)
-            if (!claimed) {
-                throw IllegalStateException("Could not claim USB interface 0")
-            }
-            connection.releaseInterface(usbInterface)
-        } finally {
-            connection.close()
-        }
-    }
-
-    @ReactMethod
-    fun stopReceiving(promise: Promise) {
-        try {
-            readJob?.cancel()
-            readJob = null
-            sdrDevice?.stop()
-            sdrDevice?.close()
-            sdrDevice = null
-            usbInterface?.releaseUsbDevice()
-            usbInterface = null
-            promise.resolve("Stopped")
-        } catch (e: Exception) {
-            promise.reject("STOP_ERROR", e)
-        }
-    }
-
-    @ReactMethod
-    fun setFrequency(freq: Int, promise: Promise) {
-        try {
-            sdrDevice?.let {
-                it.setCenterFreqAsync(freq.toLong())
-                promise.resolve(true)
-            } ?: promise.reject("ERROR", "SDR not started")
-        } catch (e: Exception) {
-            promise.reject("SET_FREQUENCY_ERROR", e.message ?: "Failed to set frequency")
-        }
-    }
-
-    @ReactMethod
-    fun setSampleRate(rate: Int, promise: Promise) {
-        try {
-            sdrDevice?.let {
-                it.setSampleRate(rate)
-                promise.resolve(true)
-            } ?: promise.reject("ERROR", "SDR not started")
-        } catch (e: Exception) {
-            promise.reject("SET_SAMPLE_RATE_ERROR", e.message ?: "Failed to set sample rate")
-        }
-    }
-
-    @ReactMethod
-    fun setGain(gain: Int, promise: Promise) {
-        try {
-            sdrDevice?.let {
-                if (gain == -1) {
-                    it.setTunerGain(null)
-                } else {
-                    it.setTunerGain(gain)
-                }
-                promise.resolve(true)
-            } ?: promise.reject("ERROR", "SDR not started")
-        } catch (e: Exception) {
-            promise.reject("SET_GAIN_ERROR", e.message ?: "Failed to set gain")
-        }
-    }
-
-    @ReactMethod
-    fun getSupportedGains(promise: Promise) {
-        promise.resolve(Arguments.createArray()) // You can implement this later if needed
-    }
-    
-    @ReactMethod
-    fun getDeviceInfo(promise: Promise) {
-        val info = Arguments.createMap()
-        info.putBoolean("isConnected", sdrDevice != null)
-        info.putBoolean("isReceiving", readJob?.isActive == true)
-        promise.resolve(info)
-    }
-
-    private fun findRtlDevice(): UsbDevice? {
-        val knownVendors = listOf(0x0BDA, 0x0CCD, 0x15F4, 0x1B80, 0x185B)
-        val knownProducts = listOf(0x2832, 0x2838, 0x2839, 0x2C82, 0x283A, 0x2C88)
-        val devices = usbManager.deviceList.values.toList()
-
-        val exactMatch = devices.find { it.vendorId in knownVendors && it.productId in knownProducts }
-        if (exactMatch != null) {
-            return exactMatch
         }
 
-        val vendorMatch = devices.find { it.vendorId in knownVendors }
-        if (vendorMatch != null) {
-            return vendorMatch
+        if (i >= length) return
+
+        if (oddByte != null) {
+            processPair(oddByte!!, buffer[i].toInt() and 0xFF)
+            oddByte = null
+            i++
         }
 
-        return devices.find {
-            val product = (it.productName ?: "").lowercase()
-            product.contains("rtl") || product.contains("dvb")
-        }
-    }
-
-    private fun findRtlDeviceWithRetry(retries: Int = 8, delayMs: Long = 250): UsbDevice? {
-        repeat(retries) {
-            findRtlDevice()?.let { return it }
-            SystemClock.sleep(delayMs)
-        }
-        return findRtlDevice()
-    }
-
-    private fun buildRootErrorMessage(error: Throwable): String {
-        val rootCause = generateSequence(error) { it.cause }.last()
-        val rootMessage = rootCause.message?.takeIf { it.isNotBlank() } ?: "No error message"
-        return "${rootCause.javaClass.simpleName}: $rootMessage"
-    }
-
-    private fun listConnectedUsbDevices(): String {
-        val devices = usbManager.deviceList.values
-        if (devices.isEmpty()) {
-            return "none"
+        while (i + 1 < length) {
+            processPair(buffer[i].toInt() and 0xFF, buffer[i + 1].toInt() and 0xFF)
+            i += 2
         }
 
-        return devices.joinToString("; ") {
-            val name = it.productName ?: "unknown"
-            "${name} (vid=0x${it.vendorId.toString(16)}, pid=0x${it.productId.toString(16)})"
+        if (i < length) {
+            oddByte = buffer[i].toInt() and 0xFF
         }
+
+        flush(false)
     }
 
-    private fun buildNoDeviceMessage(): String {
-        val hasUsbHost = reactContext.packageManager.hasSystemFeature("android.hardware.usb.host")
-        return "No supported RTL-SDR device connected. USB host support: $hasUsbHost. Connected USB devices: ${listConnectedUsbDevices()}"
+   private fun processPair(iByte: Int, qByte: Int) {
+
+    // 1. Convert to normalized IQ (-1 to +1)
+    val iNorm = (iByte - 127.5f) / 127.5f
+    val qNorm = (qByte - 127.5f) / 127.5f
+
+    // 2. Store IQ sample
+    iqBuffer.add(IQ(iNorm, qNorm))
+
+    // 3. When enough samples collected → run FFT
+    if (iqBuffer.size >= 1024) {
+        processFFT(iqBuffer)
+        iqBuffer.clear()
     }
 
-    private fun sendToReact(bytes: ByteArray) {
+    samplePairsSinceEmit++
+}
+
+private fun processFFT(iq: List<IQ>) {
+
+    val now = System.currentTimeMillis()
+    if (now - lastSpectrumEmitMs < 10) {
+        return
+    }
+
+    val n = iq.size
+    val fft = DoubleFFT_1D(n.toLong())
+
+    val data = DoubleArray(n * 2)
+
+    // Convert IQ → complex array
+    for (i in 0 until n) {
+
+        // 🔥 Windowing (Hann window improves spectrum quality)
+        val window = 0.5 * (1 - cos(2 * PI * i / n))
+
+        data[2 * i] = iq[i].i * window
+        data[2 * i + 1] = iq[i].q * window
+    }
+
+    // FFT
+    fft.complexForward(data)
+
+    val spectrum = Arguments.createArray()
+    val smoothedSpectrum = DoubleArray(n / 2)
+    val prev = previousSpectrum
+
+    for (i in 0 until n / 2) {
+
+        val re = data[2 * i]
+        val im = data[2 * i + 1]
+
+        val power = re * re + im * im
+
+        // 📡 Convert to dB
+        val db = 10 * log10(power + 1e-12)
+        val smoothDb = if (prev != null && i < prev.size) {
+            (0.7 * prev[i]) + (0.3 * db)
+        } else {
+            db
+        }
+
+        smoothedSpectrum[i] = smoothDb
+        spectrum.pushDouble(smoothDb)
+    }
+
+    previousSpectrum = smoothedSpectrum
+
+    // 📡 Emit spectrum
+    val specMap = Arguments.createMap()
+    specMap.putArray("spectrum", spectrum)
+    emit("onSpectrum", specMap)
+
+    lastSpectrumEmitMs = now
+}
+
+    private fun flush(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastEmitMs < 200) return
+        if (downsampled.isEmpty()) return
+
         val array = Arguments.createArray()
-        val limit = minOf(bytes.size, 1024) 
-        for (i in 0 until limit) {
-            val floatVal = ((bytes[i].toInt() and 0xFF) - 127.4f) / 128.0f
-            array.pushDouble(floatVal.toDouble())
+        val start = maxOf(0, downsampled.size - 100)
+
+        for (i in start until downsampled.size) {
+            array.pushDouble(downsampled[i].toDouble())
         }
-        val event = Arguments.createMap()
-        event.putArray("data", array)
-        
-        reactContext.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-            .emit("onSamplesReceived", event)
+
+        val payload = Arguments.createMap()
+        payload.putArray("data", array)
+        payload.putInt("samplePairs", samplePairsSinceEmit)
+        payload.putInt("samplePairsDelta", samplePairsSinceEmit)
+
+        emit(EVENT_TCP_SPECTRUM, payload)
+
+        downsampled.clear()
+        samplePairsSinceEmit = 0
+        lastEmitMs = now
+    }
+
+    // =========================
+    // HELPERS
+    // =========================
+    private fun emit(event: String, data: WritableMap) {
+        reactContext
+            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit(event, data)
+    }
+
+    private fun emitStatus(msg: String) {
+        val map = Arguments.createMap()
+        map.putString("status", msg)
+        emit(EVENT_TCP_STATUS, map)
+    }
+
+    private fun emitError(msg: String) {
+        val map = Arguments.createMap()
+        map.putString("message", msg)
+        map.putString("error", msg)
+        emit(EVENT_TCP_ERROR, map)
+    }
+
+    private fun resetState() {
+        headerBytesNeeded = 12
+        headerOffset = 0
+        downsampled.clear()
+        iqBuffer.clear()
+        samplePairsSinceEmit = 0
+        oddByte = null
+        downsampleCounter = 0
+        lastSpectrumEmitMs = 0L
+        previousSpectrum = null
+    }
+
+    private fun close() {
+        try { input?.close() } catch (_: Exception) {}
+        try { output?.close() } catch (_: Exception) {}
+        try { socket?.close() } catch (_: Exception) {}
+
+        input = null
+        output = null
+        socket = null
     }
 }

@@ -1,16 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
-import TcpSocket from "react-native-tcp-socket";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Alert, NativeEventEmitter, NativeModules, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import Svg, { Circle, Line, Path } from "react-native-svg";
 
-const RTL_TCP_CMD = {
-  SET_FREQUENCY: 0x01,
-  SET_SAMPLE_RATE: 0x02,
-  SET_GAIN_MODE: 0x03,
-  SET_GAIN: 0x04,
-  SET_AGC_MODE: 0x08,
-};
+const { RTLSDRModule } = NativeModules;
 
 const LOG_PREFIX = "[RTLSDRPage]";
+const SPECTRUM_HEIGHT = 200;
 
 const log = (event, payload) => {
   if (payload === undefined) {
@@ -20,27 +15,30 @@ const log = (event, payload) => {
   console.log(`${LOG_PREFIX} ${event}`, payload);
 };
 
+const getModuleOrThrow = () => {
+  if (!RTLSDRModule) {
+    throw new Error("RTLSDR native module unavailable");
+  }
+  return RTLSDRModule;
+};
+
 const RTLSDRPage = () => {
   const [loading, setLoading] = useState(false);
   const [isReceiving, setIsReceiving] = useState(false);
   const [host, setHost] = useState("127.0.0.1");
   const [port, setPort] = useState("14423");
-  const [frequency, setFrequency] = useState("98000000");
-  const [sampleRate, setSampleRate] = useState("256000");
+  const [frequency, setFrequency] = useState("98 MHz");
+  const [sampleRate, setSampleRate] = useState("1.024 MHz");
   const [gain, setGain] = useState("30");
   const [status, setStatus] = useState("Ready");
   const [sampleCount, setSampleCount] = useState(0);
   const [latestData, setLatestData] = useState([]);
+  const [spectrum, setSpectrum] = useState([]); // FFT spectrum in dB
+  const [spectrumChartWidth, setSpectrumChartWidth] = useState(0);
 
-  const clientRef = useRef(null);
-  const latestChunkRef = useRef(null);
-  const pendingPairsRef = useRef(0);
-  const headerBytesNeededRef = useRef(12);
-  const headerBufferRef = useRef([]);
-  const lastSampleUiUpdateRef = useRef(0);
-  const lastDataLogTimeRef = useRef(0);
+  const subscriptionsRef = useRef([]);
   const streamActiveRef = useRef(false);
-  const processingRef = useRef(false);
+  const prevSpectrumRef = useRef([]);
 
   // Frequency presets
   const presets = [
@@ -68,190 +66,158 @@ const RTLSDRPage = () => {
     return `${hz} Hz`;
   };
 
-  const makeCommandPacket = (command, value) => {
-    log("makeCommandPacket", { command, value });
-    const safeValue = value >>> 0;
-    return Uint8Array.from([command & 0xff, (safeValue >>> 24) & 0xff, (safeValue >>> 16) & 0xff, (safeValue >>> 8) & 0xff, safeValue & 0xff]);
+  function parseFrequency(value) {
+    const normalized = String(value || "")
+      .trim()
+      .toLowerCase()
+      .replace(/,/g, "")
+      .replace(/\s+/g, " ");
+
+    const match = normalized.match(/^([+-]?\d*\.?\d+)\s*(ghz|mhz|khz|hz)?$/);
+    if (!match) {
+      return Number.NaN;
+    }
+
+    const numeric = Number.parseFloat(match[1]);
+    const unit = match[2] || "hz";
+
+    if (unit === "ghz") {
+      return numeric * 1_000_000_000;
+    }
+    if (unit === "mhz") {
+      return numeric * 1_000_000;
+    }
+    if (unit === "khz") {
+      return numeric * 1_000;
+    }
+
+    return numeric;
+  }
+
+  const smoothSpectrum = (data) => {
+    const alpha = 0.2;
+
+    const smoothed = data.map((v, i) => {
+      const prev = prevSpectrumRef.current[i] ?? v;
+      return alpha * v + (1 - alpha) * prev;
+    });
+
+    prevSpectrumRef.current = smoothed;
+    return smoothed;
   };
 
-  const sendCommand = (command, value) => {
-    log("sendCommand", { command, value });
-    if (!clientRef.current) {
-      log("sendCommand:failed:not_connected");
-      throw new Error("Not connected to RTL-TCP server");
+  const generatePath = (data, width, height) => {
+    const minDbm = -90;
+    const maxDbm = 0;
+
+    if (!Array.isArray(data) || data.length === 0 || width <= 0 || height <= 0) {
+      return "";
     }
-    clientRef.current.write(makeCommandPacket(command, value));
-    log("sendCommand:ok", { command, value });
+
+    const denominator = Math.max(1, data.length - 1);
+
+    return data
+      .map((v, i) => {
+        const x = (i / denominator) * width;
+        const clamped = Math.max(minDbm, Math.min(maxDbm, v));
+        const y = height - ((clamped - minDbm) / (maxDbm - minDbm)) * height;
+        return `${i === 0 ? "M" : "L"} ${x} ${y}`;
+      })
+      .join(" ");
   };
 
-  const applyCurrentTunerConfig = () => {
-    log("applyCurrentTunerConfig:start", { frequency, sampleRate, gain });
-    const freq = Number.parseInt(frequency, 10);
-    const rate = Number.parseInt(sampleRate, 10);
-    const gainValue = Number.parseFloat(gain);
-
-    if (!Number.isFinite(freq) || freq <= 0) {
-      throw new Error("Invalid frequency");
-    }
-    if (!Number.isFinite(rate) || rate <= 0) {
-      throw new Error("Invalid sample rate");
-    }
-    if (!Number.isFinite(gainValue)) {
-      throw new Error("Invalid gain value");
+  const smoothedSpectrum = useMemo(() => smoothSpectrum(spectrum), [spectrum]);
+  const spectrumPath = useMemo(() => generatePath(smoothedSpectrum, spectrumChartWidth, SPECTRUM_HEIGHT), [smoothedSpectrum, spectrumChartWidth]);
+  const peakIndex = useMemo(() => {
+    if (smoothedSpectrum.length === 0) {
+      return -1;
     }
 
-    sendCommand(RTL_TCP_CMD.SET_FREQUENCY, freq);
-    sendCommand(RTL_TCP_CMD.SET_SAMPLE_RATE, rate);
+    return smoothedSpectrum.reduce((bestIndex, value, index, array) => (value > array[bestIndex] ? index : bestIndex), 0);
+  }, [smoothedSpectrum]);
 
-    if (gainValue === -1) {
-      sendCommand(RTL_TCP_CMD.SET_GAIN_MODE, 0);
-      sendCommand(RTL_TCP_CMD.SET_AGC_MODE, 1);
-    } else {
-      sendCommand(RTL_TCP_CMD.SET_AGC_MODE, 0);
-      sendCommand(RTL_TCP_CMD.SET_GAIN_MODE, 1);
-      sendCommand(RTL_TCP_CMD.SET_GAIN, Math.round(gainValue * 10));
-    }
-    log("applyCurrentTunerConfig:ok", { freq, rate, gainValue });
-  };
-
-  const processBufferedData = () => {
-    if (!clientRef.current || !latestChunkRef.current || !streamActiveRef.current || processingRef.current) {
-      return;
+  const peakPoint = useMemo(() => {
+    if (peakIndex < 0 || spectrumChartWidth <= 0 || smoothedSpectrum.length === 0) {
+      return null;
     }
 
-    processingRef.current = true;
+    const spectrumMinDbm = -90;
+    const spectrumMaxDbm = 0;
+    const peakValue = smoothedSpectrum[peakIndex];
+    const x = smoothedSpectrum.length === 1 ? spectrumChartWidth / 2 : (peakIndex / (smoothedSpectrum.length - 1)) * spectrumChartWidth;
+    const clamped = Math.max(spectrumMinDbm, Math.min(spectrumMaxDbm, peakValue));
+    const y = SPECTRUM_HEIGHT - ((clamped - spectrumMinDbm) / (spectrumMaxDbm - spectrumMinDbm)) * SPECTRUM_HEIGHT;
 
-    try {
-      const rawChunk = latestChunkRef.current;
-      latestChunkRef.current = null;
+    return { x, y, value: peakValue };
+  }, [peakIndex, smoothedSpectrum, spectrumChartWidth]);
 
-      const chunk = rawChunk instanceof Uint8Array ? rawChunk : Uint8Array.from(rawChunk);
+  const centerFrequencyHz = parseFrequency(frequency);
+  const sampleRateHz = parseFrequency(sampleRate);
+  const hasSpectrumSpan = Number.isFinite(centerFrequencyHz) && Number.isFinite(sampleRateHz) && sampleRateHz > 0;
+  const spectrumStartHz = hasSpectrumSpan ? centerFrequencyHz - sampleRateHz / 2 : Number.NaN;
+  const spectrumCenterHz = hasSpectrumSpan ? centerFrequencyHz : Number.NaN;
+  const spectrumEndHz = hasSpectrumSpan ? centerFrequencyHz + sampleRateHz / 2 : Number.NaN;
 
-      if (chunk.length === 0) {
-        return;
+  const cleanupStream = async (nextStatus) => {
+    log("cleanupStream:start", { nextStatus, active: streamActiveRef.current });
+    if (streamActiveRef.current) {
+      try {
+        await getModuleOrThrow().stopTcpStream();
+      } catch (error) {
+        log("cleanupStream:stop_error", { message: error?.message });
       }
-
-      const now = Date.now();
-      if (now - lastDataLogTimeRef.current >= 1000) {
-        log("data:chunk", {
-          bytes: chunk.length,
-          iqPairsInChunk: Math.floor(chunk.length / 2),
-          firstBytes: Array.from(chunk.slice(0, 12)),
-        });
-        lastDataLogTimeRef.current = now;
-      }
-
-      if (pendingPairsRef.current > 0 && now - lastSampleUiUpdateRef.current >= 500) {
-        setSampleCount((prev) => prev + pendingPairsRef.current);
-        pendingPairsRef.current = 0;
-        lastSampleUiUpdateRef.current = now;
-      }
-
-      let offset = 0;
-
-      if (headerBytesNeededRef.current > 0) {
-        const toCopy = Math.min(headerBytesNeededRef.current, chunk.length);
-        for (let i = 0; i < toCopy; i += 1) {
-          headerBufferRef.current.push(chunk[i]);
-        }
-        headerBytesNeededRef.current -= toCopy;
-        offset = toCopy;
-
-        if (headerBytesNeededRef.current === 0) {
-          const magic = String.fromCharCode(headerBufferRef.current[0], headerBufferRef.current[1], headerBufferRef.current[2], headerBufferRef.current[3]);
-          log("rtl_header", { magic });
-          setStatus(magic === "RTL0" ? "Connected and receiving IQ stream" : `Unexpected header: ${magic}`);
-        }
-      }
-
-      if (offset >= chunk.length) {
-        return;
-      }
-
-      const iqPairCount = Math.floor((chunk.length - offset) / 2);
-      if (iqPairCount <= 0) {
-        return;
-      }
-
-      const display = [];
-      const maxPairs = Math.min(30, iqPairCount);
-      for (let i = 0; i < maxPairs; i += 1) {
-        const iByte = chunk[offset + i * 2];
-        const qByte = chunk[offset + i * 2 + 1];
-        const iNorm = (iByte - 127.5) / 127.5;
-        const qNorm = (qByte - 127.5) / 127.5;
-        display.push(Math.sqrt(iNorm * iNorm + qNorm * qNorm));
-      }
-
-      if (display.length > 0) {
-        const mean = display.reduce((sum, value) => sum + value, 0) / display.length;
-        const deviations = display.map((value) => Math.abs(value - mean));
-        const peakDeviation = Math.max(...deviations, 0.0001);
-        const normalized = deviations.map((value) => Math.min(1, value / peakDeviation));
-        log("processBufferedData:render_data", {
-          displayLength: display.length,
-          firstThreeValues: display.slice(0, 3).map((v) => v.toFixed(4)),
-          deviationFirst3: deviations.slice(0, 3).map((v) => v.toFixed(4)),
-          peak: peakDeviation.toFixed(6),
-          normalizedLength: normalized.length,
-          normalizedFirst3: normalized.slice(0, 3).map((v) => v.toFixed(4)),
-        });
-        setLatestData(normalized);
-      } else {
-        log("processBufferedData:no_display", { displayLength: display.length });
-      }
-    } finally {
-      processingRef.current = false;
-    }
-  };
-
-  const cleanupSocket = (nextStatus) => {
-    log("cleanupSocket:start", { nextStatus, hadClient: Boolean(clientRef.current) });
-    if (clientRef.current) {
-      clientRef.current.removeAllListeners();
-      clientRef.current.destroy();
-      clientRef.current = null;
     }
 
-    latestChunkRef.current = null;
-    pendingPairsRef.current = 0;
-    lastSampleUiUpdateRef.current = 0;
-    lastDataLogTimeRef.current = 0;
     streamActiveRef.current = false;
-    processingRef.current = false;
-    headerBytesNeededRef.current = 12;
-    headerBufferRef.current = [];
     setIsReceiving(false);
     setLatestData([]);
     setSampleCount(0);
     if (nextStatus) {
       setStatus(nextStatus);
     }
-    log("cleanupSocket:done", { nextStatus });
+    log("cleanupStream:done", { nextStatus });
   };
 
   useEffect(() => {
     log("useEffect:mount");
-    const interval = setInterval(() => {
-      processBufferedData();
-    }, 120);
+
+    if (!RTLSDRModule) {
+      setStatus("RTLSDR native module unavailable");
+      return () => {};
+    }
+
+    const emitter = new NativeEventEmitter(RTLSDRModule);
+    const statusSub = emitter.addListener("onTcpStatus", (event) => {
+      if (event?.status) {
+        setStatus(event.status);
+      }
+    });
+
+    const errorSub = emitter.addListener("onTcpError", (event) => {
+      const message = event?.message || event?.error || "Unknown native TCP error";
+      setStatus("Socket error");
+      Alert.alert("Socket Error", message);
+    });
+
+    const spectrumSub = emitter.addListener("onSpectrum", (event) => {
+      const spec = Array.isArray(event?.spectrum) ? event.spectrum : [];
+      console.log("sepcuturn raw data", spec);
+      if (spec.length > 0) {
+        setSpectrum(spec);
+        log("onSpectrum", { bins: spec.length, min: Math.min(...spec).toFixed(1), max: Math.max(...spec).toFixed(1) });
+      }
+    });
+
+    subscriptionsRef.current = [statusSub, errorSub, spectrumSub];
 
     return () => {
       log("useEffect:unmount");
-      clearInterval(interval);
-      if (clientRef.current) {
-        clientRef.current.removeAllListeners();
-        clientRef.current.destroy();
-        clientRef.current = null;
-      }
-      headerBytesNeededRef.current = 12;
-      headerBufferRef.current = [];
-      latestChunkRef.current = null;
-      pendingPairsRef.current = 0;
-      lastSampleUiUpdateRef.current = 0;
-      lastDataLogTimeRef.current = 0;
+      subscriptionsRef.current.forEach((sub) => sub.remove());
+      subscriptionsRef.current = [];
+      getModuleOrThrow()
+        .stopTcpStream()
+        .catch(() => {});
       streamActiveRef.current = false;
-      processingRef.current = false;
     };
   }, []);
 
@@ -268,7 +234,7 @@ const RTLSDRPage = () => {
       setStatus("Applying preset...");
       const presetFrequency = preset.frequency;
       setFrequency(presetFrequency.toString());
-      sendCommand(RTL_TCP_CMD.SET_FREQUENCY, presetFrequency);
+      await getModuleOrThrow().setTcpFrequency(presetFrequency);
       setStatus(`Preset applied: ${preset.name}`);
       log("handlePreset:ok", { preset: preset.name, presetFrequency });
     } catch (error) {
@@ -285,11 +251,12 @@ const RTLSDRPage = () => {
     log("handleSetFrequency:start", { frequency });
     try {
       setLoading(true);
-      const freq = Number.parseInt(frequency, 10);
+      const freq = parseFrequency(frequency);
       if (!Number.isFinite(freq) || freq <= 0) {
-        throw new Error("Enter a valid frequency in Hz");
+        throw new Error("Enter a valid frequency in Hz, kHz, MHz, or GHz");
       }
-      sendCommand(RTL_TCP_CMD.SET_FREQUENCY, freq);
+      await getModuleOrThrow().setTcpFrequency(freq);
+      setFrequency(formatHz(freq));
       setStatus(`Frequency: ${formatHz(freq)}`);
       log("handleSetFrequency:ok", { freq });
     } catch (error) {
@@ -306,11 +273,12 @@ const RTLSDRPage = () => {
     log("handleSetSampleRate:start", { sampleRate });
     try {
       setLoading(true);
-      const rate = Number.parseInt(sampleRate, 10);
+      const rate = parseFrequency(sampleRate);
       if (!Number.isFinite(rate) || rate <= 0) {
-        throw new Error("Enter a valid sample rate in Hz");
+        throw new Error("Enter a valid sample rate in Hz, kHz, MHz, or GHz");
       }
-      sendCommand(RTL_TCP_CMD.SET_SAMPLE_RATE, rate);
+      await getModuleOrThrow().setTcpSampleRate(rate);
+      setSampleRate(formatHz(rate));
       setStatus(`Sample Rate: ${formatHz(rate)}`);
       log("handleSetSampleRate:ok", { rate });
     } catch (error) {
@@ -332,15 +300,11 @@ const RTLSDRPage = () => {
         throw new Error("Enter -1 for auto or a numeric gain value in dB");
       }
 
+      await getModuleOrThrow().setTcpGain(gainValue);
       if (gainValue === -1) {
-        sendCommand(RTL_TCP_CMD.SET_GAIN_MODE, 0);
-        sendCommand(RTL_TCP_CMD.SET_AGC_MODE, 1);
         setStatus("Gain: Auto");
         log("handleSetGain:ok:auto");
       } else {
-        sendCommand(RTL_TCP_CMD.SET_AGC_MODE, 0);
-        sendCommand(RTL_TCP_CMD.SET_GAIN_MODE, 1);
-        sendCommand(RTL_TCP_CMD.SET_GAIN, Math.round(gainValue * 10));
         setStatus(`Gain: ${gainValue} dB`);
         log("handleSetGain:ok:manual", { gainValue });
       }
@@ -359,10 +323,6 @@ const RTLSDRPage = () => {
     try {
       setLoading(true);
 
-      if (clientRef.current) {
-        cleanupSocket();
-      }
-
       const parsedPort = Number.parseInt(port, 10);
       if (!Number.isFinite(parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
         throw new Error("Enter a valid port number (1-65535)");
@@ -374,50 +334,27 @@ const RTLSDRPage = () => {
 
       setSampleCount(0);
       setLatestData([]);
-      headerBytesNeededRef.current = 12;
-      headerBufferRef.current = [];
-      latestChunkRef.current = null;
-      pendingPairsRef.current = 0;
-      lastSampleUiUpdateRef.current = 0;
-      lastDataLogTimeRef.current = 0;
-      streamActiveRef.current = false;
-      processingRef.current = false;
       setStatus(`Connecting to ${host.trim()}:${parsedPort}...`);
 
-      const client = TcpSocket.createConnection({ host: host.trim(), port: parsedPort }, () => {
-        log("socket:connected", { host: host.trim(), port: parsedPort });
-        streamActiveRef.current = true;
-        setIsReceiving(true);
-        setStatus("Connected. Waiting for RTL0 header...");
-        try {
-          applyCurrentTunerConfig();
-        } catch (configError) {
-          log("socket:config_error", { message: configError?.message });
-          console.warn("Connected but failed to apply initial tuner config", configError);
-          setStatus("Connected (config partially failed)");
-        }
-      });
+      const freq = parseFrequency(frequency);
+      const rate = parseFrequency(sampleRate);
+      const gainValue = Number.parseFloat(gain);
 
-      clientRef.current = client;
+      if (!Number.isFinite(freq) || freq <= 0) {
+        throw new Error("Enter a valid frequency in Hz, kHz, MHz, or GHz");
+      }
+      if (!Number.isFinite(rate) || rate <= 0) {
+        throw new Error("Enter a valid sample rate in Hz, kHz, MHz, or GHz");
+      }
+      if (!Number.isFinite(gainValue)) {
+        throw new Error("Enter -1 for auto or a numeric gain value in dB");
+      }
 
-      client.on("data", (data) => {
-        if (!streamActiveRef.current) {
-          return;
-        }
-        latestChunkRef.current = data;
-        pendingPairsRef.current += Math.floor(data.length / 2);
-      });
-      client.on("error", (socketError) => {
-        log("socket:error", { message: socketError?.message });
-        console.warn("RTL-TCP socket error", socketError);
-        cleanupSocket("Socket error");
-        Alert.alert("Socket Error", socketError?.message || "Unknown network error");
-      });
-      client.on("close", () => {
-        log("socket:close");
-        cleanupSocket("Connection closed");
-      });
-      log("handleStartReceiving:socket_created", { host: host.trim(), port: parsedPort });
+      await getModuleOrThrow().startTcpStream(host.trim(), parsedPort, freq, rate, gainValue);
+      streamActiveRef.current = true;
+      setIsReceiving(true);
+      setStatus("Connected. Streaming via native module...");
+      log("handleStartReceiving:ok", { host: host.trim(), parsedPort, freq, rate, gainValue });
     } catch (error) {
       log("handleStartReceiving:error", { message: error?.message });
       setStatus("Receive error");
@@ -432,7 +369,7 @@ const RTLSDRPage = () => {
     log("handleStopReceiving:start");
     try {
       setLoading(true);
-      cleanupSocket("Stopped");
+      await cleanupStream("Stopped");
       log("handleStopReceiving:ok");
     } catch (error) {
       log("handleStopReceiving:error", { message: error?.message });
@@ -448,7 +385,7 @@ const RTLSDRPage = () => {
     log("handleDisconnect:start");
     try {
       setLoading(true);
-      cleanupSocket("Disconnected");
+      await cleanupStream("Disconnected");
       setSampleCount(0);
       setLatestData([]);
       log("handleDisconnect:ok");
@@ -492,26 +429,26 @@ const RTLSDRPage = () => {
 
         {/* Frequency */}
         <View style={styles.configGroup}>
-          <Text style={styles.configLabel}>Center Frequency (Hz)</Text>
+          <Text style={styles.configLabel}>Center Frequency (Hz / kHz / MHz / GHz)</Text>
           <View style={styles.inputGroup}>
-            <TextInput style={styles.input} value={frequency} onChangeText={setFrequency} placeholder="100000000" keyboardType="numeric" />
+            <TextInput style={styles.input} value={frequency} onChangeText={setFrequency} placeholder="98 MHz" keyboardType="default" autoCapitalize="none" autoCorrect={false} />
             <TouchableOpacity style={styles.smallButton} onPress={handleSetFrequency} disabled={loading}>
               <Text style={styles.smallButtonText}>Set</Text>
             </TouchableOpacity>
           </View>
-          <Text style={styles.hint}>Range: 24 MHz - 1.7 GHz</Text>
+          <Text style={styles.hint}>Examples: 98000000, 98 MHz, 0.098 GHz</Text>
         </View>
 
         {/* Sample Rate */}
         <View style={styles.configGroup}>
-          <Text style={styles.configLabel}>Sample Rate (Hz)</Text>
+          <Text style={styles.configLabel}>Sample Rate (Hz / kHz / MHz / GHz)</Text>
           <View style={styles.inputGroup}>
-            <TextInput style={styles.input} value={sampleRate} onChangeText={setSampleRate} placeholder="256000" keyboardType="numeric" />
+            <TextInput style={styles.input} value={sampleRate} onChangeText={setSampleRate} placeholder="1.024 MHz" keyboardType="default" autoCapitalize="none" autoCorrect={false} />
             <TouchableOpacity style={styles.smallButton} onPress={handleSetSampleRate} disabled={loading}>
               <Text style={styles.smallButtonText}>Set</Text>
             </TouchableOpacity>
           </View>
-          <Text style={styles.hint}>Common: 1024000, 256000</Text>
+          <Text style={styles.hint}>Examples: 1024000, 1.024 MHz, 512 kHz</Text>
         </View>
 
         {/* Gain */}
@@ -523,7 +460,7 @@ const RTLSDRPage = () => {
               <Text style={styles.smallButtonText}>Set</Text>
             </TouchableOpacity>
           </View>
-          <Text style={styles.hint}>-1 = Auto, 0-49 = Manual</Text>
+          <Text style={styles.hint}>-1 = Auto, try: 0, 9.6, 19.2, 38.4 dB</Text>
         </View>
       </View>
 
@@ -553,24 +490,47 @@ const RTLSDRPage = () => {
             <TouchableOpacity style={[styles.button, styles.buttonWarning]} onPress={handleDisconnect} disabled={loading}>
               <Text style={styles.buttonText}>Disconnect</Text>
             </TouchableOpacity>
-            <View style={styles.statsBox}>
-              <Text style={styles.statsLabel}>Samples Received:</Text>
-              <Text style={styles.statsValue}>{sampleCount.toLocaleString()}</Text>
-            </View>
 
-            {/* DEBUG: Show latestData state */}
-            <View style={{ backgroundColor: "#000", padding: 10, borderRadius: 8, marginTop: 10 }}>
-              <Text style={{ color: "#fff", fontSize: 11, fontFamily: "monospace" }}>DEBUG: latestData.length = {latestData.length}</Text>
-              {latestData.length > 0 && (
-                <Text style={{ color: "#0f0", fontSize: 11, fontFamily: "monospace", marginTop: 5 }}>
-                  First 3 values:{" "}
-                  {latestData
-                    .slice(0, 3)
-                    .map((v) => v.toFixed(3))
-                    .join(", ")}
+            {/* Real-time spectrum analyzer (smoothed SVG line) */}
+            {spectrum.length > 0 && (
+              <View style={styles.spectrumContainer}>
+                <Text style={styles.spectrumTitle}>RF Spectrum (dB Scale)</Text>
+                <View style={styles.spectrumChart}>
+                  <View style={styles.spectrumGridLeft}>
+                    <Text style={styles.dbLabel}>0</Text>
+                    <Text style={styles.dbLabel}>-20</Text>
+                    <Text style={styles.dbLabel}>-40</Text>
+                    <Text style={styles.dbLabel}>-60</Text>
+                    <Text style={styles.dbLabel}>-80</Text>
+                    <Text style={styles.dbLabel}>-90</Text>
+                  </View>
+                  <View
+                    style={styles.spectrumLineArea}
+                    onLayout={(event) => {
+                      const measuredWidth = event.nativeEvent.layout.width;
+                      if (measuredWidth > 0) {
+                        setSpectrumChartWidth(measuredWidth);
+                      }
+                    }}
+                  >
+                    <Svg width="100%" height="100%">
+                      {spectrumPath ? <Path d={spectrumPath} stroke="#00e5ff" strokeWidth={6} opacity={0.2} fill="none" /> : null}
+                      {spectrumPath ? <Path d={spectrumPath} stroke="#00e5ff" strokeWidth={2} fill="none" /> : null}
+                      {peakPoint ? <Line x1={peakPoint.x} y1={0} x2={peakPoint.x} y2={peakPoint.y} stroke="#00ff66" strokeWidth={2.5} opacity={0.95} /> : null}
+                      {peakPoint ? <Circle cx={peakPoint.x} cy={peakPoint.y} r={4} fill="#00ff66" /> : null}
+                    </Svg>
+                  </View>
+                </View>
+                <View style={styles.frequencyAxis}>
+                  <Text style={styles.frequencyAxisLabel}>{hasSpectrumSpan ? formatHz(spectrumStartHz) : "Start"}</Text>
+                  <Text style={styles.frequencyAxisLabel}>{hasSpectrumSpan ? formatHz(spectrumCenterHz) : "Center"}</Text>
+                  <Text style={styles.frequencyAxisLabel}>{hasSpectrumSpan ? formatHz(spectrumEndHz) : "End"}</Text>
+                </View>
+                <Text style={styles.spectrumInfo}>
+                  Min: {smoothedSpectrum.length > 0 ? Math.min(...smoothedSpectrum).toFixed(1) : "N/A"} dB | Max: {smoothedSpectrum.length > 0 ? Math.max(...smoothedSpectrum).toFixed(1) : "N/A"} dB
                 </Text>
-              )}
-            </View>
+              </View>
+            )}
 
             {/* Data Visualization */}
             {latestData.length > 0 && (
@@ -691,7 +651,7 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   buttonSuccess: {
-    backgroundColor: "#4CAF50",
+    backgroundColor: "#668968",
   },
   buttonDanger: {
     backgroundColor: "#f44336",
@@ -819,6 +779,71 @@ const styles = StyleSheet.create({
     color: "#666",
     marginTop: 5,
     lineHeight: 18,
+  },
+
+  // 📊 SPECTRUM STYLES
+  spectrumContainer: {
+    marginTop: 15,
+    backgroundColor: "#1a1a2e",
+    padding: 10,
+    borderRadius: 8,
+    borderTopWidth: 2,
+    borderTopColor: "#667eea",
+  },
+  spectrumTitle: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#00ff88",
+    marginBottom: 10,
+    fontFamily: "monospace",
+  },
+  spectrumChart: {
+    flexDirection: "row",
+    height: 150,
+    backgroundColor: "#0f1419",
+    borderRadius: 4,
+    overflow: "hidden",
+    marginBottom: 8,
+  },
+  spectrumGridLeft: {
+    width: 40,
+    paddingVertical: 5,
+    paddingHorizontal: 5,
+    justifyContent: "space-between",
+    borderRightWidth: 1,
+    borderRightColor: "#444",
+  },
+  dbLabel: {
+    fontSize: 9,
+    color: "#888",
+    fontFamily: "monospace",
+  },
+  spectrumLineArea: {
+    flex: 1,
+    height: SPECTRUM_HEIGHT,
+    paddingHorizontal: 2,
+    justifyContent: "center",
+  },
+  spectrumInfo: {
+    fontSize: 11,
+    color: "#aaa",
+    textAlign: "center",
+    fontFamily: "monospace",
+  },
+  frequencyAxis: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginTop: 6,
+    marginBottom: 2,
+    paddingHorizontal: 2,
+  },
+  frequencyAxisLabel: {
+    flex: 1,
+    fontSize: 10,
+    color: "#9de7ff",
+    fontFamily: "monospace",
+    textAlign: "center",
   },
 });
 
