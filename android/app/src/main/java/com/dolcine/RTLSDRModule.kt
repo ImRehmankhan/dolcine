@@ -254,7 +254,7 @@ class RTLSDRModule(private val reactContext: ReactApplicationContext) :
     iqBuffer.add(IQ(iNorm, qNorm))
 
     // 3. When enough samples collected → run FFT
-    if (iqBuffer.size >= 1024) {
+    if (iqBuffer.size >= 2096) {
         processFFT(iqBuffer)
         iqBuffer.clear()
     }
@@ -265,7 +265,7 @@ class RTLSDRModule(private val reactContext: ReactApplicationContext) :
 private fun processFFT(iq: List<IQ>) {
 
     val now = System.currentTimeMillis()
-    if (now - lastSpectrumEmitMs < 10) {
+    if (now - lastSpectrumEmitMs < 600) {
         return
     }
 

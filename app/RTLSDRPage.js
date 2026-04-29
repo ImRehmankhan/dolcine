@@ -1,11 +1,147 @@
+import { Canvas, Path, Skia } from "@shopify/react-native-skia";
+import * as Location from "expo-location";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, NativeEventEmitter, NativeModules, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
-import Svg, { Circle, Line, Path } from "react-native-svg";
 
 const { RTLSDRModule } = NativeModules;
 
 const LOG_PREFIX = "[RTLSDRPage]";
 const SPECTRUM_HEIGHT = 200;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 8;
+
+// Skia Spectrum Canvas Component - Binance-style smoothing
+const SpectrumCanvas = ({ data, width, height, peakInfo }) => {
+  const chartPoints = useMemo(() => {
+    if (!Array.isArray(data) || data.length === 0 || width <= 0 || height <= 0) {
+      return [];
+    }
+
+    // Use fixed dB bounds for RF spectrum: 0 dB (top) to -30 dB (bottom)
+    const dBMin = -30; // Bottom of visible range
+    const dBMax = 0; // Top of visible range
+    const range = dBMax - dBMin; // 30 dB range
+    const denominator = Math.max(1, data.length - 1);
+
+    return data.map((v, i) => {
+      const x = (i / denominator) * width;
+      // Clamp value to dB range, then normalize
+      const clamped = Math.max(dBMin, Math.min(dBMax, v));
+      const normalized = (clamped - dBMin) / range; // 0 to 1, where 1 is at top
+      const y = height - normalized * height; // Flip so high dB is at top
+      return { x, y };
+    });
+  }, [data, width, height]);
+
+  const spectrumPath = useMemo(() => {
+    if (chartPoints.length === 0) {
+      return null;
+    }
+
+    const path = Skia.Path.Make();
+    path.moveTo(chartPoints[0].x, chartPoints[0].y);
+
+    // Use quadratic curves instead of straight line segments for a calmer visual style.
+    for (let i = 1; i < chartPoints.length; i++) {
+      const prev = chartPoints[i - 1];
+      const curr = chartPoints[i];
+      const cpX = (prev.x + curr.x) / 2;
+      path.quadTo(cpX, prev.y, curr.x, curr.y);
+    }
+
+    return path;
+  }, [chartPoints]);
+
+  const fillPath = useMemo(() => {
+    if (chartPoints.length === 0) {
+      return null;
+    }
+
+    const path = Skia.Path.Make();
+    path.moveTo(chartPoints[0].x, height);
+    path.lineTo(chartPoints[0].x, chartPoints[0].y);
+
+    for (let i = 1; i < chartPoints.length; i++) {
+      const prev = chartPoints[i - 1];
+      const curr = chartPoints[i];
+      const cpX = (prev.x + curr.x) / 2;
+      path.quadTo(cpX, prev.y, curr.x, curr.y);
+    }
+
+    const lastPoint = chartPoints[chartPoints.length - 1];
+    path.lineTo(lastPoint.x, height);
+    path.close();
+    return path;
+  }, [chartPoints, height]);
+
+  const peakCirclePath = useMemo(() => {
+    if (peakInfo.peakIndex >= 0 && chartPoints.length > 0) {
+      const peak = chartPoints[Math.min(peakInfo.peakIndex, chartPoints.length - 1)];
+      const path = Skia.Path.Make();
+      path.addCircle(peak.x, peak.y, 5);
+      return path;
+    }
+    return null;
+  }, [peakInfo, chartPoints]);
+
+  // Memoize Paint objects (CRITICAL - don't recreate every render)
+  const linePaint = useMemo(() => {
+    const p = Skia.Paint();
+    p.setColor(Skia.Color("#00ff88"));
+    p.setStrokeWidth(0.5);
+    p.setStyle(1); // Stroke
+    p.setAntiAlias(true);
+    return p;
+  }, []);
+
+  const fillPaint = useMemo(() => {
+    const p = Skia.Paint();
+    p.setColor(Skia.Color("#00ff8826")); // Cyan with alpha
+    p.setStyle(0); // Fill
+    p.setAntiAlias(true);
+    return p;
+  }, []);
+
+  const gridPaint = useMemo(() => {
+    const p = Skia.Paint();
+    p.setColor(Skia.Color("#333333"));
+    p.setStrokeWidth(0.5);
+    p.setStyle(1); // Stroke
+    p.setAntiAlias(true);
+    return p;
+  }, []);
+
+  const peakPaint = useMemo(() => {
+    const p = Skia.Paint();
+    p.setColor(Skia.Color("#198005"));
+    p.setStyle(0); // Fill
+    p.setAntiAlias(true);
+    return p;
+  }, []);
+
+  // Safety check
+  if (!width || !height || !data?.length || chartPoints.length === 0) {
+    return null;
+  }
+
+  return (
+    <Canvas style={{ height, }}>
+      {/* Grid lines */}
+      <Path path={Skia.Path.Make(`M 0 ${height * 0.25} L ${width} ${height * 0.25}`)} paint={gridPaint} />
+      <Path path={Skia.Path.Make(`M 0 ${height * 0.5} L ${width} ${height * 0.5}`)} paint={gridPaint} />
+      <Path path={Skia.Path.Make(`M 0 ${height * 0.75} L ${width} ${height * 0.75}`)} paint={gridPaint} />
+
+      {/* Background fill under spectrum */}
+      {fillPath && <Path path={fillPath} paint={fillPaint} />}
+
+      {/* Main spectrum line */}
+      {spectrumPath && <Path path={spectrumPath} paint={linePaint} />}
+
+      {/* Peak indicator circle */}
+      {peakCirclePath && <Path path={peakCirclePath} paint={peakPaint} />}
+    </Canvas>
+  );
+};
 
 const log = (event, payload) => {
   if (payload === undefined) {
@@ -35,10 +171,67 @@ const RTLSDRPage = () => {
   const [latestData, setLatestData] = useState([]);
   const [spectrum, setSpectrum] = useState([]); // FFT spectrum in dB
   const [spectrumChartWidth, setSpectrumChartWidth] = useState(0);
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const [measurements, setMeasurements] = useState([]); // [{angle: degrees, power: dBm}, ...]
+  const [bestDirection, setBestDirection] = useState(null); // Best angle found
+  const [bestDirectionPower, setBestDirectionPower] = useState(null);
+  const [currentAngle, setCurrentAngle] = useState(0); // Current device heading (degrees)
+  const [headingPermissionGranted, setHeadingPermissionGranted] = useState(false);
+  const [signalByAngle, setSignalByAngle] = useState(() => Array(360).fill(null));
+  const [lastStrongDirection, setLastStrongDirection] = useState(null);
+  const [lastStrongPower, setLastStrongPower] = useState(null);
+  const currentFrequency = frequency;
 
   const subscriptionsRef = useRef([]);
   const streamActiveRef = useRef(false);
   const prevSpectrumRef = useRef([]);
+  const pinchStartDistanceRef = useRef(null);
+  const pinchStartZoomRef = useRef(1);
+  const headingSubscriptionRef = useRef(null);
+  const lastAngleRef = useRef(null);
+
+  // Parse frequency string to Hz
+  const parseFrequency = (value) => {
+    const normalized = String(value || "")
+      .trim()
+      .toLowerCase()
+      .replace(/,/g, "")
+      .replace(/\s+/g, " ");
+
+    const match = normalized.match(/^([+-]?\d*\.?\d+)\s*(ghz|mhz|khz|hz)?$/);
+    if (!match) {
+      return Number.NaN;
+    }
+
+    const numeric = Number.parseFloat(match[1]);
+    const unit = match[2] || "hz";
+
+    if (unit === "ghz") {
+      return numeric * 1_000_000_000;
+    }
+    if (unit === "mhz") {
+      return numeric * 1_000_000;
+    }
+    if (unit === "khz") {
+      return numeric * 1_000;
+    }
+
+    return numeric;
+  };
+
+  // Convert FFT bin index to frequency
+  const binToFrequency = (binIndex) => {
+    const Fc = parseFrequency(frequency); // Center frequency (Hz)
+    const Fs = parseFrequency(sampleRate); // Sample rate (Hz)
+    const N = spectrum.length; // FFT size
+
+    if (!Number.isFinite(Fc) || !Number.isFinite(Fs) || N <= 0) {
+      return NaN;
+    }
+
+    // Formula: frequency(i) = Fc + (i - N/2) * (Fs / N)
+    return Fc + (binIndex - N / 2) * (Fs / N);
+  };
 
   // Frequency presets
   const presets = [
@@ -66,36 +259,8 @@ const RTLSDRPage = () => {
     return `${hz} Hz`;
   };
 
-  function parseFrequency(value) {
-    const normalized = String(value || "")
-      .trim()
-      .toLowerCase()
-      .replace(/,/g, "")
-      .replace(/\s+/g, " ");
-
-    const match = normalized.match(/^([+-]?\d*\.?\d+)\s*(ghz|mhz|khz|hz)?$/);
-    if (!match) {
-      return Number.NaN;
-    }
-
-    const numeric = Number.parseFloat(match[1]);
-    const unit = match[2] || "hz";
-
-    if (unit === "ghz") {
-      return numeric * 1_000_000_000;
-    }
-    if (unit === "mhz") {
-      return numeric * 1_000_000;
-    }
-    if (unit === "khz") {
-      return numeric * 1_000;
-    }
-
-    return numeric;
-  }
-
   const smoothSpectrum = (data) => {
-    const alpha = 0.2;
+    const alpha = 0.1; // Even stronger EMA smoothing for maximum smoothness
 
     const smoothed = data.map((v, i) => {
       const prev = prevSpectrumRef.current[i] ?? v;
@@ -106,57 +271,316 @@ const RTLSDRPage = () => {
     return smoothed;
   };
 
-  const generatePath = (data, width, height) => {
-    const minDbm = -90;
-    const maxDbm = 0;
-
-    if (!Array.isArray(data) || data.length === 0 || width <= 0 || height <= 0) {
-      return "";
+  const downsample = (data, targetPoints = 150) => {
+    if (!Array.isArray(data) || data.length <= targetPoints) {
+      return data;
     }
 
-    const denominator = Math.max(1, data.length - 1);
+    const bucketSize = data.length / targetPoints;
+    const result = [];
 
-    return data
-      .map((v, i) => {
-        const x = (i / denominator) * width;
-        const clamped = Math.max(minDbm, Math.min(maxDbm, v));
-        const y = height - ((clamped - minDbm) / (maxDbm - minDbm)) * height;
-        return `${i === 0 ? "M" : "L"} ${x} ${y}`;
-      })
-      .join(" ");
+    for (let i = 0; i < targetPoints; i++) {
+      const start = Math.floor(i * bucketSize);
+      const end = Math.min(data.length, Math.floor((i + 1) * bucketSize));
+      let sum = 0;
+      let count = 0;
+
+      for (let j = start; j < end; j++) {
+        sum += data[j];
+        count += 1;
+      }
+
+      result.push(count > 0 ? sum / count : (data[start] ?? 0));
+    }
+
+    return result;
+  };
+
+  // Calculate peak frequency and value for display
+  const getPeakInfo = () => {
+    if (spectrum.length === 0) return { peak: -100, peakIndex: -1, peakFrequency: NaN };
+
+    // Find peak in original spectrum (not downsampled) for accurate frequency
+    const spectrumPeakIndex = spectrum.reduce((maxIdx, curr, idx) => (spectrum[maxIdx] < curr ? idx : maxIdx), 0);
+    const peakValue = spectrum[spectrumPeakIndex];
+    const peakFrequency = binToFrequency(spectrumPeakIndex);
+
+    // Also return index for chart display (in downsampled data)
+    const chartPeakIndex = chartData.reduce((maxIdx, curr, idx) => (chartData[maxIdx] < curr ? idx : maxIdx), 0);
+
+    return {
+      peak: peakValue,
+      peakIndex: chartPeakIndex,
+      peakFrequency: peakFrequency,
+    };
   };
 
   const smoothedSpectrum = useMemo(() => smoothSpectrum(spectrum), [spectrum]);
-  const spectrumPath = useMemo(() => generatePath(smoothedSpectrum, spectrumChartWidth, SPECTRUM_HEIGHT), [smoothedSpectrum, spectrumChartWidth]);
-  const peakIndex = useMemo(() => {
-    if (smoothedSpectrum.length === 0) {
-      return -1;
+  const chartData = useMemo(() => downsample(smoothedSpectrum, 100), [smoothedSpectrum]);
+  const peakInfo = useMemo(() => getPeakInfo(), [chartData]);
+
+  const visibleSpectrumData = useMemo(() => {
+    if (!Array.isArray(chartData) || chartData.length === 0) {
+      return [];
     }
 
-    return smoothedSpectrum.reduce((bestIndex, value, index, array) => (value > array[bestIndex] ? index : bestIndex), 0);
+    const visiblePoints = Math.max(16, Math.floor(chartData.length / zoomLevel));
+    const center = Math.floor(chartData.length / 2);
+    const halfWindow = Math.floor(visiblePoints / 2);
+    const start = Math.max(0, center - halfWindow);
+    const end = Math.min(chartData.length, start + visiblePoints);
+    const correctedStart = Math.max(0, end - visiblePoints);
+
+    return chartData.slice(correctedStart, end);
+  }, [chartData, zoomLevel]);
+
+  const visiblePeakInfo = useMemo(() => {
+    if (!Array.isArray(visibleSpectrumData) || visibleSpectrumData.length === 0) {
+      return { peak: -100, peakIndex: -1, peakFrequency: NaN };
+    }
+
+    const localPeakIndex = visibleSpectrumData.reduce((maxIdx, curr, idx) => (visibleSpectrumData[maxIdx] < curr ? idx : maxIdx), 0);
+    return {
+      peak: visibleSpectrumData[localPeakIndex],
+      peakIndex: localPeakIndex,
+      peakFrequency: peakInfo.peakFrequency,
+    };
+  }, [visibleSpectrumData, peakInfo.peakFrequency]);
+
+  const spectrumAxisLabels = useMemo(() => {
+    if (!Array.isArray(smoothedSpectrum) || smoothedSpectrum.length === 0) {
+      return [0, -6, -12, -18, -24, -30];
+    }
+
+    const rawMax = Math.max(...smoothedSpectrum);
+    const rawMin = Math.min(...smoothedSpectrum);
+    const padding = Math.max(2, (rawMax - rawMin) * 0.15);
+    const top = Math.ceil(rawMax + padding);
+    const bottom = Math.floor(rawMin - padding);
+
+    return Array.from({ length: 6 }, (_, index) => {
+      const progress = index / 5;
+      return Math.round(top + (bottom - top) * progress);
+    });
   }, [smoothedSpectrum]);
 
-  const peakPoint = useMemo(() => {
-    if (peakIndex < 0 || spectrumChartWidth <= 0 || smoothedSpectrum.length === 0) {
+  const handleZoomIn = () => {
+    setZoomLevel((prev) => Math.min(MAX_ZOOM, Number((prev + 0.5).toFixed(1))));
+  };
+
+  const handleZoomOut = () => {
+    setZoomLevel((prev) => Math.max(MIN_ZOOM, Number((prev - 0.5).toFixed(1))));
+  };
+
+  const getTouchDistance = (touches) => {
+    if (!touches || touches.length < 2) {
       return null;
     }
 
-    const spectrumMinDbm = -90;
-    const spectrumMaxDbm = 0;
-    const peakValue = smoothedSpectrum[peakIndex];
-    const x = smoothedSpectrum.length === 1 ? spectrumChartWidth / 2 : (peakIndex / (smoothedSpectrum.length - 1)) * spectrumChartWidth;
-    const clamped = Math.max(spectrumMinDbm, Math.min(spectrumMaxDbm, peakValue));
-    const y = SPECTRUM_HEIGHT - ((clamped - spectrumMinDbm) / (spectrumMaxDbm - spectrumMinDbm)) * SPECTRUM_HEIGHT;
+    const [t1, t2] = touches;
+    const dx = t1.pageX - t2.pageX;
+    const dy = t1.pageY - t2.pageY;
+    return Math.sqrt(dx * dx + dy * dy);
+  };
 
-    return { x, y, value: peakValue };
-  }, [peakIndex, smoothedSpectrum, spectrumChartWidth]);
+  const handleSpectrumTouchStart = (event) => {
+    const distance = getTouchDistance(event?.nativeEvent?.touches);
+    if (distance && distance > 0) {
+      pinchStartDistanceRef.current = distance;
+      pinchStartZoomRef.current = zoomLevel;
+    }
+  };
 
-  const centerFrequencyHz = parseFrequency(frequency);
-  const sampleRateHz = parseFrequency(sampleRate);
-  const hasSpectrumSpan = Number.isFinite(centerFrequencyHz) && Number.isFinite(sampleRateHz) && sampleRateHz > 0;
-  const spectrumStartHz = hasSpectrumSpan ? centerFrequencyHz - sampleRateHz / 2 : Number.NaN;
-  const spectrumCenterHz = hasSpectrumSpan ? centerFrequencyHz : Number.NaN;
-  const spectrumEndHz = hasSpectrumSpan ? centerFrequencyHz + sampleRateHz / 2 : Number.NaN;
+  const handleSpectrumTouchMove = (event) => {
+    const distance = getTouchDistance(event?.nativeEvent?.touches);
+    const startDistance = pinchStartDistanceRef.current;
+
+    if (!distance || !startDistance || startDistance <= 0) {
+      return;
+    }
+
+    const scale = distance / startDistance;
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number((pinchStartZoomRef.current * scale).toFixed(2))));
+    setZoomLevel(nextZoom);
+  };
+
+  const handleSpectrumTouchEnd = () => {
+    pinchStartDistanceRef.current = null;
+  };
+
+  const smoothAngle = (previousAngle, nextAngle) => {
+    const diff = ((nextAngle - previousAngle + 540) % 360) - 180;
+    return (previousAngle + diff * 0.2 + 360) % 360;
+  };
+
+  // Calculate best direction from all measurements
+  const calculateBestDirection = () => {
+    if (measurements.length < 10) {
+      return null;
+    }
+
+    let sumX = 0;
+    let sumY = 0;
+    let totalWeight = 0;
+
+    measurements.forEach((measurement) => {
+      const radians = (measurement.angle * Math.PI) / 180;
+      const weight = Math.max(0, measurement.power + 100);
+
+      sumX += weight * Math.cos(radians);
+      sumY += weight * Math.sin(radians);
+      totalWeight += weight;
+    });
+
+    if (totalWeight <= 0) {
+      return null;
+    }
+
+    const averageAngle = (Math.atan2(sumY, sumX) * 180) / Math.PI;
+    const normalizedAngle = (averageAngle + 360) % 360;
+    const averagePower = measurements.reduce((sum, measurement) => sum + measurement.power, 0) / measurements.length;
+
+    return {
+      angle: normalizedAngle,
+      power: averagePower,
+    };
+  };
+
+  // Format angle as compass direction (N, NE, E, SE, etc)
+  const getCompassDirection = (angle) => {
+    const directions = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+    const index = Math.round((angle % 360) / 22.5) % 16;
+    return directions[index];
+  };
+
+  const signalRelativeAngle = lastStrongDirection !== null ? (lastStrongDirection - currentAngle + 360) % 360 : null;
+
+  // Update best direction whenever measurements change
+  useEffect(() => {
+    const best = calculateBestDirection();
+    setBestDirection(best?.angle ?? null);
+    setBestDirectionPower(best?.power ?? null);
+    if (best !== null) {
+      log("bestDirection:updated", { angle: best.angle, power: best.power, measurementCount: measurements.length });
+    }
+  }, [measurements]);
+
+  const getStablePower = (currentPower) => {
+    const lastSamples = measurements.slice(-4).map((measurement) => measurement.power);
+    const samplePool = [...lastSamples, currentPower].filter((power) => Number.isFinite(power));
+
+    if (samplePool.length === 0) {
+      return -100;
+    }
+
+    return samplePool.reduce((sum, power) => sum + power, 0) / samplePool.length;
+  };
+
+  useEffect(() => {
+    if (!isReceiving) {
+      return () => {};
+    }
+
+    let cancelled = false;
+
+    const startHeadingWatch = async () => {
+      try {
+        const permission = await Location.requestForegroundPermissionsAsync();
+        if (cancelled) {
+          return;
+        }
+
+        const granted = permission?.status === Location.PermissionStatus.GRANTED;
+        setHeadingPermissionGranted(granted);
+
+        if (!granted) {
+          setStatus("Heading permission denied");
+          return;
+        }
+
+        const subscription = await Location.watchHeadingAsync(
+          (heading) => {
+            console.log("Heading:", heading?.magHeading, heading?.trueHeading);
+
+            const nextHeading = Number.isFinite(heading?.magHeading) ? heading.magHeading : heading?.trueHeading;
+
+            if (!Number.isFinite(nextHeading)) {
+              return;
+            }
+
+            const normalizedHeading = ((nextHeading % 360) + 360) % 360;
+            setCurrentAngle((prev) => smoothAngle(prev, normalizedHeading));
+          },
+          (errorMessage) => {
+            log("heading:error", { message: errorMessage });
+          },
+        );
+
+        if (!cancelled) {
+          headingSubscriptionRef.current = subscription;
+          log("heading:watch_started", { granted: true });
+        }
+      } catch (error) {
+        log("heading:watch_failed", { message: error?.message });
+      }
+    };
+
+    startHeadingWatch();
+
+    return () => {
+      cancelled = true;
+      headingSubscriptionRef.current?.remove?.();
+      headingSubscriptionRef.current = null;
+    };
+  }, [isReceiving]);
+
+  useEffect(() => {
+    if (!isReceiving || !headingPermissionGranted) return;
+    if (!Number.isFinite(currentAngle) || !Number.isFinite(peakInfo.peak)) return;
+
+    if (lastAngleRef.current === null) {
+      lastAngleRef.current = currentAngle;
+      return;
+    }
+
+    const rawDiff = Math.abs(currentAngle - lastAngleRef.current);
+    const diff = Math.min(rawDiff, 360 - rawDiff);
+
+    if (diff < 2) return;
+
+    const stablePower = getStablePower(peakInfo.peak);
+    const roundedAngle = ((Math.round(currentAngle) % 360) + 360) % 360;
+
+    setMeasurements((prev) => {
+      const next = [...prev, { angle: roundedAngle, power: stablePower }];
+      return next.length > 720 ? next.slice(next.length - 720) : next;
+    });
+
+    setSignalByAngle((prev) => {
+      const next = [...prev];
+      const existing = next[roundedAngle];
+      next[roundedAngle] = Number.isFinite(existing) ? Math.max(existing, stablePower) : stablePower;
+      return next;
+    });
+
+    lastAngleRef.current = currentAngle;
+  }, [currentAngle, peakInfo.peak]);
+
+  useEffect(() => {
+    let strongestAngle = null;
+    let strongestPower = -Infinity;
+
+    for (let angle = 0; angle < signalByAngle.length; angle += 1) {
+      const power = signalByAngle[angle];
+      if (Number.isFinite(power) && power > strongestPower) {
+        strongestPower = power;
+        strongestAngle = angle;
+      }
+    }
+
+    setLastStrongDirection(strongestAngle);
+    setLastStrongPower(strongestAngle === null ? null : strongestPower);
+  }, [signalByAngle]);
 
   const cleanupStream = async (nextStatus) => {
     log("cleanupStream:start", { nextStatus, active: streamActiveRef.current });
@@ -172,6 +596,11 @@ const RTLSDRPage = () => {
     setIsReceiving(false);
     setLatestData([]);
     setSampleCount(0);
+    setMeasurements([]);
+    setSignalByAngle(Array(360).fill(null));
+    setLastStrongDirection(null);
+    setLastStrongPower(null);
+    lastAngleRef.current = null;
     if (nextStatus) {
       setStatus(nextStatus);
     }
@@ -491,18 +920,28 @@ const RTLSDRPage = () => {
               <Text style={styles.buttonText}>Disconnect</Text>
             </TouchableOpacity>
 
-            {/* Real-time spectrum analyzer (smoothed SVG line) */}
+            {/* Real-time spectrum analyzer (Skia Canvas) */}
             {spectrum.length > 0 && (
               <View style={styles.spectrumContainer}>
-                <Text style={styles.spectrumTitle}>RF Spectrum (dB Scale)</Text>
+                <View style={styles.spectrumHeaderRow}>
+                  <Text style={styles.spectrumTitle}>RF Spectrum Analyzer</Text>
+                  <View style={styles.zoomControls}>
+                    <TouchableOpacity style={styles.zoomButton} onPress={handleZoomOut}>
+                      <Text style={styles.zoomButtonText}>-</Text>
+                    </TouchableOpacity>
+                    <Text style={styles.zoomLevelText}>{zoomLevel.toFixed(1)}x</Text>
+                    <TouchableOpacity style={styles.zoomButton} onPress={handleZoomIn}>
+                      <Text style={styles.zoomButtonText}>+</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
                 <View style={styles.spectrumChart}>
                   <View style={styles.spectrumGridLeft}>
-                    <Text style={styles.dbLabel}>0</Text>
-                    <Text style={styles.dbLabel}>-20</Text>
-                    <Text style={styles.dbLabel}>-40</Text>
-                    <Text style={styles.dbLabel}>-60</Text>
-                    <Text style={styles.dbLabel}>-80</Text>
-                    <Text style={styles.dbLabel}>-90</Text>
+                    {spectrumAxisLabels.map((label, index) => (
+                      <Text key={`${label}-${index}`} style={styles.dbLabel}>
+                        {label}
+                      </Text>
+                    ))}
                   </View>
                   <View
                     style={styles.spectrumLineArea}
@@ -512,43 +951,149 @@ const RTLSDRPage = () => {
                         setSpectrumChartWidth(measuredWidth);
                       }
                     }}
+                    onTouchStart={handleSpectrumTouchStart}
+                    onTouchMove={handleSpectrumTouchMove}
+                    onTouchEnd={handleSpectrumTouchEnd}
+                    onTouchCancel={handleSpectrumTouchEnd}
                   >
-                    <Svg width="100%" height="100%">
-                      {spectrumPath ? <Path d={spectrumPath} stroke="#00e5ff" strokeWidth={6} opacity={0.2} fill="none" /> : null}
-                      {spectrumPath ? <Path d={spectrumPath} stroke="#00e5ff" strokeWidth={2} fill="none" /> : null}
-                      {peakPoint ? <Line x1={peakPoint.x} y1={0} x2={peakPoint.x} y2={peakPoint.y} stroke="#00ff66" strokeWidth={2.5} opacity={0.95} /> : null}
-                      {peakPoint ? <Circle cx={peakPoint.x} cy={peakPoint.y} r={4} fill="#00ff66" /> : null}
-                    </Svg>
+                    {spectrumChartWidth > 0 && <SpectrumCanvas data={visibleSpectrumData} width={spectrumChartWidth} height={SPECTRUM_HEIGHT} peakInfo={visiblePeakInfo} />}
                   </View>
                 </View>
-                <View style={styles.frequencyAxis}>
-                  <Text style={styles.frequencyAxisLabel}>{hasSpectrumSpan ? formatHz(spectrumStartHz) : "Start"}</Text>
-                  <Text style={styles.frequencyAxisLabel}>{hasSpectrumSpan ? formatHz(spectrumCenterHz) : "Center"}</Text>
-                  <Text style={styles.frequencyAxisLabel}>{hasSpectrumSpan ? formatHz(spectrumEndHz) : "End"}</Text>
-                </View>
-                <Text style={styles.spectrumInfo}>
-                  Min: {smoothedSpectrum.length > 0 ? Math.min(...smoothedSpectrum).toFixed(1) : "N/A"} dB | Max: {smoothedSpectrum.length > 0 ? Math.max(...smoothedSpectrum).toFixed(1) : "N/A"} dB
-                </Text>
+
+                {/* Stats row
+                <View style={styles.spectrumStatsRow}>
+                  <View style={styles.spectrumStatBox}>
+                    <Text style={styles.spectrumStatLabel}>Min</Text>
+                    <Text style={styles.spectrumStatValue}>{smoothedSpectrum.length > 0 ? Math.min(...smoothedSpectrum).toFixed(1) : "N/A"}</Text>
+                    <Text style={styles.spectrumStatUnit}>dB</Text>
+                  </View>
+
+                  <View style={styles.spectrumStatBox}>
+                    <Text style={styles.spectrumStatLabel}>Max</Text>
+                    <Text style={styles.spectrumStatValue}>{smoothedSpectrum.length > 0 ? Math.max(...smoothedSpectrum).toFixed(1) : "N/A"}</Text>
+                    <Text style={styles.spectrumStatUnit}>dB</Text>
+                  </View>
+
+                  <View style={styles.spectrumStatBox}>
+                    <Text style={styles.spectrumStatLabel}>Peak</Text>
+                    <Text style={[styles.spectrumStatValue, { color: "#ff1744" }]}>{peakInfo.peak.toFixed(1)}</Text>
+                    <Text style={styles.spectrumStatUnit}>dB</Text>
+                  </View>
+
+                  <View style={styles.spectrumStatBox}>
+                    <Text style={styles.spectrumStatLabel}>Bins</Text>
+                    <Text style={styles.spectrumStatValue}>{chartData.length}</Text>
+                    <Text style={styles.spectrumStatUnit}>FFT</Text>
+                  </View>
+                </View> */}
               </View>
             )}
 
-            {/* Data Visualization */}
-            {latestData.length > 0 && (
-              <View style={styles.dataVisContainer}>
-                <Text style={styles.statsLabel}>Real-time IQ Magnitude</Text>
-                <View style={styles.chartBox}>
-                  <View style={styles.midLine} />
-                  {latestData.slice(0, 30).map((val, idx) => {
-                    const heightPercent = Math.max(0, Math.min(100, val * 100));
-                    return (
-                      <View key={idx} style={styles.barColumn}>
-                        <View style={[styles.barValue, { height: `${heightPercent}%`, backgroundColor: val > 0.7 ? "#00c853" : val > 0.4 ? "#4CAF50" : "#03A9F4" }]} />
-                      </View>
-                    );
-                  })}
+            <View style={styles.signalCard}>
+              <Text style={styles.signalTitle}>SIGNAL DETAILS</Text>
+
+              {/* Peak Frequency (detected) */}
+              <View style={styles.freqRow}>
+                <Text style={styles.freqValue}>{Number.isFinite(peakInfo.peakFrequency) ? formatHz(peakInfo.peakFrequency) : currentFrequency}</Text>
+                <View style={styles.activeBadge}>
+                  <Text style={styles.activeText}>ACTIVE</Text>
                 </View>
               </View>
-            )}
+
+              {/* Center Frequency (for reference) */}
+              <Text style={styles.freqRefLabel}>Center: {currentFrequency}</Text>
+
+              {/* Signal Strength */}
+              <Text style={styles.signalLabel}>Signal Strength</Text>
+              <Text style={styles.signalValue}>{peakInfo.peak.toFixed(1)} dBm</Text>
+
+              {/* Progress bar */}
+              <View style={styles.barContainer}>
+                <View
+                  style={[
+                    styles.barFill,
+                    {
+                      width: `${Math.min(100, Math.max(0, ((peakInfo.peak + 20) / 180) * 100))}%`,
+                    },
+                  ]}
+                />
+              </View>
+
+              {/* Scale */}
+              <View style={styles.barLabels}>
+                <Text style={styles.barText}>-90 dBm</Text>
+                <Text style={styles.barText}>20 dBm</Text>
+              </View>
+            </View>
+
+            <View style={styles.compassCard}>
+              <View style={styles.compassHeaderRow}>
+                <View>
+                  <Text style={styles.compassTitle}>COMPASS</Text>
+                  <Text style={styles.compassSubtitle}>Direction Finding</Text>
+                </View>
+                <View style={styles.directionDisplay}>
+                  <Text style={styles.compassBearing}>{Number.isFinite(currentAngle) ? `${currentAngle.toFixed(0)}°` : "---°"}</Text>
+                  <Text style={styles.directionText}>{Number.isFinite(currentAngle) ? getCompassDirection(currentAngle) : "---"}</Text>
+                </View>
+              </View>
+
+              <View style={styles.compassDial}>
+                <View style={styles.compassNorthPointer}>
+                  <Text style={styles.compassNorthLabel}>N</Text>
+                  <View style={styles.compassNorthTriangle} />
+                </View>
+
+                <View
+                  style={[
+                    styles.compassRing,
+                    {
+                      transform: [{ rotate: `${-currentAngle}deg` }],
+                    },
+                  ]}
+                >
+                  <Text style={[styles.compassLabel, styles.compassLabelE]}>E</Text>
+                  <Text style={[styles.compassLabel, styles.compassLabelS]}>S</Text>
+                  <Text style={[styles.compassLabel, styles.compassLabelW]}>W</Text>
+
+                  <View style={[styles.compassTick, styles.compassTickTop]} />
+                  <View style={[styles.compassTick, styles.compassTickRight]} />
+                  <View style={[styles.compassTick, styles.compassTickBottom]} />
+                  <View style={[styles.compassTick, styles.compassTickLeft]} />
+
+                  {signalRelativeAngle !== null && (
+                    <View
+                      style={[
+                        styles.signalNeedleOuter,
+                        {
+                          transform: [{ rotate: `${signalRelativeAngle}deg` }],
+                        },
+                      ]}
+                    >
+                      <View style={styles.signalNeedleHead} />
+                      <View style={styles.signalNeedleTail} />
+                    </View>
+                  )}
+                </View>
+
+                <View style={styles.compassCenterDot} />
+              </View>
+
+              {bestDirection !== null && (
+                <View style={styles.resultBox}>
+                  <Text style={styles.resultLabel}> Best Direction Found</Text>
+                  <Text style={styles.resultAngle}>
+                    {bestDirection.toFixed(1)}° {getCompassDirection(bestDirection)}
+                  </Text>
+                  <Text style={styles.resultPower}>Signal: {Number.isFinite(bestDirectionPower) ? `${bestDirectionPower.toFixed(1)} dBm` : "N/A"}</Text>
+                  {lastStrongDirection !== null && (
+                    <Text style={styles.lastStrongText}>
+                      Last Strong: {lastStrongDirection.toFixed(0)}° {getCompassDirection(lastStrongDirection)} ({Number.isFinite(lastStrongPower) ? `${lastStrongPower.toFixed(1)} dBm` : "N/A"})
+                    </Text>
+                  )}
+                </View>
+              )}
+            </View>
           </>
         )}
       </View>
@@ -797,6 +1342,39 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     fontFamily: "monospace",
   },
+  spectrumHeaderRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  zoomControls: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  zoomButton: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    backgroundColor: "#132033",
+    borderWidth: 1,
+    borderColor: "#2d425f",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  zoomButtonText: {
+    color: "#8fd3ff",
+    fontSize: 15,
+    fontWeight: "700",
+    lineHeight: 18,
+  },
+  zoomLevelText: {
+    color: "#9cb7d8",
+    fontSize: 11,
+    minWidth: 34,
+    textAlign: "center",
+    fontFamily: "monospace",
+  },
   spectrumChart: {
     flexDirection: "row",
     height: 150,
@@ -824,26 +1402,425 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
     justifyContent: "center",
   },
-  spectrumInfo: {
-    fontSize: 11,
-    color: "#aaa",
-    textAlign: "center",
-    fontFamily: "monospace",
+  spectrumStatsRow: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+    marginTop: 10,
+    paddingHorizontal: 5,
   },
-  frequencyAxis: {
+  spectrumStatBox: {
+    alignItems: "center",
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    backgroundColor: "#0f1419",
+    borderRadius: 6,
+    borderLeftWidth: 3,
+    borderLeftColor: "#00ff88",
+    minWidth: 70,
+  },
+  spectrumStatLabel: {
+    fontSize: 10,
+    color: "#888",
+    fontFamily: "monospace",
+    textTransform: "uppercase",
+    fontWeight: "600",
+  },
+  spectrumStatValue: {
+    fontSize: 14,
+    fontWeight: "bold",
+    color: "#00ff88",
+    marginTop: 3,
+  },
+  spectrumStatUnit: {
+    fontSize: 9,
+    color: "#666",
+    fontFamily: "monospace",
+    marginTop: 2,
+  },
+  signalCard: {
+    backgroundColor: "#0b1220",
+    borderRadius: 12,
+    padding: 16,
+    marginTop: 15,
+  },
+
+  signalTitle: {
+    color: "#8aa0c8",
+    fontSize: 12,
+    letterSpacing: 1,
+    marginBottom: 10,
+  },
+
+  freqRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+
+  freqValue: {
+    fontSize: 28,
+    fontWeight: "bold",
+    color: "#00ff88",
+  },
+
+  activeBadge: {
+    borderWidth: 1,
+    borderColor: "#00ff88",
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+
+  activeText: {
+    color: "#00ff88",
+    fontSize: 10,
+  },
+
+  signalLabel: {
+    color: "#8aa0c8",
+    marginTop: 15,
+    fontSize: 12,
+  },
+
+  signalValue: {
+    fontSize: 22,
+    color: "#00ff88",
+    fontWeight: "bold",
+    marginTop: 4,
+  },
+
+  barContainer: {
+    height: 6,
+    backgroundColor: "#1f2a3a",
+    borderRadius: 4,
+    marginTop: 10,
+    overflow: "hidden",
+  },
+
+  barFill: {
+    height: "100%",
+    backgroundColor: "#00ff88",
+  },
+
+  barLabels: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 6,
+  },
+
+  barText: {
+    color: "#8aa0c8",
+    fontSize: 10,
+  },
+
+  freqRefLabel: {
+    color: "#5a7b9d",
+    fontSize: 11,
+    marginTop: 6,
+    fontStyle: "italic",
+  },
+
+  compassCard: {
+    marginTop: 15,
+    backgroundColor: "#0f1728",
+    borderRadius: 14,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: "#233045",
+  },
+
+  compassHeaderRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginTop: 6,
-    marginBottom: 2,
-    paddingHorizontal: 2,
+    marginBottom: 14,
   },
-  frequencyAxisLabel: {
-    flex: 1,
-    fontSize: 10,
-    color: "#9de7ff",
-    fontFamily: "monospace",
+
+  compassTitle: {
+    color: "#8aa0c8",
+    fontSize: 12,
+    letterSpacing: 1,
+  },
+
+  compassBearing: {
+    color: "#ffd166",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+
+  compassDial: {
+    alignSelf: "center",
+    width: 210,
+    height: 210,
+    borderRadius: 105,
+    backgroundColor: "#0b1220",
+    borderWidth: 2,
+    borderColor: "#334766",
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+
+  compassRing: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 105,
+  },
+
+  compassNorthPointer: {
+    position: "absolute",
+    top: 8,
+    alignSelf: "center",
+    alignItems: "center",
+    zIndex: 3,
+  },
+
+  compassNorthLabel: {
+    color: "#ff6b6b",
+    fontSize: 13,
+    fontWeight: "800",
+    marginBottom: 1,
+  },
+
+  compassNorthTriangle: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 8,
+    borderRightWidth: 8,
+    borderBottomWidth: 12,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderBottomColor: "#ff6b6b",
+  },
+
+  compassLabel: {
+    position: "absolute",
+    color: "#d3deef",
+    fontWeight: "700",
+    fontSize: 14,
+  },
+
+  compassLabelN: {
+    top: 12,
+    color: "#ff6b6b",
+  },
+
+  compassLabelE: {
+    right: 15,
+  },
+
+  compassLabelS: {
+    bottom: 12,
+  },
+
+  compassLabelW: {
+    left: 15,
+  },
+
+  compassTick: {
+    position: "absolute",
+    width: 2,
+    height: 12,
+    backgroundColor: "#4f6286",
+    borderRadius: 2,
+  },
+
+  compassTickTop: {
+    top: 28,
+  },
+
+  compassTickRight: {
+    right: 28,
+    width: 12,
+    height: 2,
+  },
+
+  compassTickBottom: {
+    bottom: 28,
+  },
+
+  compassTickLeft: {
+    left: 28,
+    width: 12,
+    height: 2,
+  },
+
+  needleOuter: {
+    width: 8,
+    height: 120,
+    alignItems: "center",
+    justifyContent: "space-between",
+    transform: [{ rotate: "324deg" }],
+  },
+
+  needleHead: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 10,
+    borderRightWidth: 10,
+    borderBottomWidth: 45,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderBottomColor: "#ff6b6b",
+  },
+
+  needleTail: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 7,
+    borderRightWidth: 7,
+    borderTopWidth: 30,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderTopColor: "#5f799f",
+  },
+
+  compassCenterDot: {
+    position: "absolute",
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: "#ffd166",
+    borderWidth: 2,
+    borderColor: "#1b2740",
+  },
+
+  compassHint: {
     textAlign: "center",
+    color: "#6f84a9",
+    fontSize: 11,
+    marginTop: 12,
+  },
+
+  compassSubtitle: {
+    color: "#5a7b9d",
+    fontSize: 11,
+    marginTop: 2,
+  },
+
+  directionDisplay: {
+    alignItems: "flex-end",
+  },
+
+  directionText: {
+    color: "#ffd166",
+    fontSize: 12,
+    marginTop: 2,
+  },
+
+  angleDisplay: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: "#233045",
+  },
+
+  angleLabel: {
+    color: "#8aa0c8",
+    fontSize: 12,
+    fontWeight: "600",
+    marginBottom: 8,
+  },
+
+  rotationControls: {
+    flexDirection: "row",
+    gap: 8,
+  },
+
+  measurementSection: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: "#233045",
+  },
+
+  measurementLabel: {
+    color: "#8aa0c8",
+    fontSize: 12,
+    fontWeight: "600",
+    marginBottom: 8,
+  },
+
+  recordingControls: {
+    flexDirection: "row",
+    gap: 8,
+  },
+
+  recordButton: {
+    backgroundColor: "#2d5a3d",
+    borderWidth: 1,
+    borderColor: "#00ff88",
+  },
+
+  clearButton: {
+    backgroundColor: "#5a3d3d",
+    borderWidth: 1,
+    borderColor: "#ff6b6b",
+  },
+
+  resultBox: {
+    marginTop: 12,
+    paddingTop: 12,
+    paddingBottom: 8,
+    borderTopWidth: 1,
+    borderTopColor: "#233045",
+    backgroundColor: "#1a2a3a",
+    borderRadius: 8,
+    padding: 10,
+  },
+
+  resultLabel: {
+    color: "#ffd166",
+    fontSize: 11,
+    fontWeight: "600",
+    marginBottom: 6,
+  },
+
+  resultAngle: {
+    color: "#00ff88",
+    fontSize: 16,
+    fontWeight: "bold",
+    marginBottom: 4,
+  },
+
+  resultPower: {
+    color: "#8aa0c8",
+    fontSize: 11,
+  },
+  signalNeedleOuter: {
+    position: "absolute",
+    width: 7,
+    height: 108,
+    alignItems: "center",
+    justifyContent: "space-between",
+    opacity: 0.95,
+    zIndex: 2,
+  },
+  signalNeedleHead: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 8,
+    borderRightWidth: 8,
+    borderBottomWidth: 30,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderBottomColor: "#00ff88",
+  },
+  signalNeedleTail: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 6,
+    borderRightWidth: 6,
+    borderTopWidth: 20,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderTopColor: "#1f3f32",
+  },
+  lastStrongText: {
+    color: "#ffd166",
+    fontSize: 11,
+    marginTop: 6,
   },
 });
 
