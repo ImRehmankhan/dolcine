@@ -284,12 +284,11 @@ private fun processFFT(iq: List<IQ>) {
         data[2 * i + 1] = iq[i].q * window
     }
 
-    // FFT
+       // FFT
     fft.complexForward(data)
 
-    val spectrum = Arguments.createArray()
-    val smoothedSpectrum = DoubleArray(n / 2)
-    val prev = previousSpectrum
+    // 🔥 Find peak power value only
+    var peakDb = -999.0
 
     for (i in 0 until n / 2) {
 
@@ -300,21 +299,15 @@ private fun processFFT(iq: List<IQ>) {
 
         // 📡 Convert to dB
         val db = 10 * log10(power + 1e-12)
-        val smoothDb = if (prev != null && i < prev.size) {
-            (0.7 * prev[i]) + (0.3 * db)
-        } else {
-            db
-        }
 
-        smoothedSpectrum[i] = smoothDb
-        spectrum.pushDouble(smoothDb)
+        if (db > peakDb) {
+            peakDb = db
+        }
     }
 
-    previousSpectrum = smoothedSpectrum
-
-    // 📡 Emit spectrum
+    // 📡 Emit only peak power value
     val specMap = Arguments.createMap()
-    specMap.putArray("spectrum", spectrum)
+    specMap.putDouble("peak", peakDb)
     emit("onSpectrum", specMap)
 
     lastSpectrumEmitMs = now

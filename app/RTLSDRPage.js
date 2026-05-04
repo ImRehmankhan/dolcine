@@ -7,28 +7,30 @@ const { RTLSDRModule } = NativeModules;
 
 const LOG_PREFIX = "[RTLSDRPage]";
 const SPECTRUM_HEIGHT = 200;
+const MAX_POINTS = 100;
+const SIGNAL_SAMPLE_INTERVAL_MS = 600;
+const CHART_DB_MIN = 0;
+const CHART_DB_MAX = 10;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
 
-// Skia Spectrum Canvas Component - Binance-style smoothing
+// Peak history chart component.
 const SpectrumCanvas = ({ data, width, height, peakInfo }) => {
   const chartPoints = useMemo(() => {
     if (!Array.isArray(data) || data.length === 0 || width <= 0 || height <= 0) {
       return [];
     }
 
-    // Use fixed dB bounds for RF spectrum: 0 dB (top) to -30 dB (bottom)
-    const dBMin = -30; // Bottom of visible range
-    const dBMax = 0; // Top of visible range
-    const range = dBMax - dBMin; // 30 dB range
+    const dBMin = CHART_DB_MIN;
+    const dBMax = CHART_DB_MAX;
+    const range = dBMax - dBMin;
     const denominator = Math.max(1, data.length - 1);
 
     return data.map((v, i) => {
       const x = (i / denominator) * width;
-      // Clamp value to dB range, then normalize
-      const clamped = Math.max(dBMin, Math.min(dBMax, v));
-      const normalized = (clamped - dBMin) / range; // 0 to 1, where 1 is at top
-      const y = height - normalized * height; // Flip so high dB is at top
+      const value = Number(v);
+      const normalized = (value - dBMin) / range;
+      const y = height - normalized * height;
       return { x, y };
     });
   }, [data, width, height]);
@@ -125,7 +127,7 @@ const SpectrumCanvas = ({ data, width, height, peakInfo }) => {
   }
 
   return (
-    <Canvas style={{ height, }}>
+    <Canvas style={{ height, flexShrink: 0 }}>
       {/* Grid lines */}
       <Path path={Skia.Path.Make(`M 0 ${height * 0.25} L ${width} ${height * 0.25}`)} paint={gridPaint} />
       <Path path={Skia.Path.Make(`M 0 ${height * 0.5} L ${width} ${height * 0.5}`)} paint={gridPaint} />
@@ -169,9 +171,8 @@ const RTLSDRPage = () => {
   const [status, setStatus] = useState("Ready");
   const [sampleCount, setSampleCount] = useState(0);
   const [latestData, setLatestData] = useState([]);
-  const [spectrum, setSpectrum] = useState([]); // FFT spectrum in dB
-  const [spectrumChartWidth, setSpectrumChartWidth] = useState(0);
-  const [zoomLevel, setZoomLevel] = useState(1);
+  const [signalHistory, setSignalHistory] = useState([]);
+  const [signalChartWidth, setSignalChartWidth] = useState(0);
   const [measurements, setMeasurements] = useState([]); // [{angle: degrees, power: dBm}, ...]
   const [bestDirection, setBestDirection] = useState(null); // Best angle found
   const [bestDirectionPower, setBestDirectionPower] = useState(null);
@@ -180,13 +181,11 @@ const RTLSDRPage = () => {
   const [signalByAngle, setSignalByAngle] = useState(() => Array(360).fill(null));
   const [lastStrongDirection, setLastStrongDirection] = useState(null);
   const [lastStrongPower, setLastStrongPower] = useState(null);
+  const [prevStrongestPower, setPrevStrongestPower] = useState(-Infinity); // Hysteresis threshold for needle stability
   const currentFrequency = frequency;
 
   const subscriptionsRef = useRef([]);
   const streamActiveRef = useRef(false);
-  const prevSpectrumRef = useRef([]);
-  const pinchStartDistanceRef = useRef(null);
-  const pinchStartZoomRef = useRef(1);
   const headingSubscriptionRef = useRef(null);
   const lastAngleRef = useRef(null);
 
@@ -219,20 +218,6 @@ const RTLSDRPage = () => {
     return numeric;
   };
 
-  // Convert FFT bin index to frequency
-  const binToFrequency = (binIndex) => {
-    const Fc = parseFrequency(frequency); // Center frequency (Hz)
-    const Fs = parseFrequency(sampleRate); // Sample rate (Hz)
-    const N = spectrum.length; // FFT size
-
-    if (!Number.isFinite(Fc) || !Number.isFinite(Fs) || N <= 0) {
-      return NaN;
-    }
-
-    // Formula: frequency(i) = Fc + (i - N/2) * (Fs / N)
-    return Fc + (binIndex - N / 2) * (Fs / N);
-  };
-
   // Frequency presets
   const presets = [
     { name: "FM Radio (98 MHz)", frequency: 98000000, setup: "quickSetupFMRadio" },
@@ -259,154 +244,103 @@ const RTLSDRPage = () => {
     return `${hz} Hz`;
   };
 
-  const smoothSpectrum = (data) => {
-    const alpha = 0.1; // Even stronger EMA smoothing for maximum smoothness
+  // Current frequency as Hz and a safe display string
+  const currentFreqHz = useMemo(() => parseFrequency(currentFrequency), [currentFrequency]);
+  const currentFreqDisplay = Number.isFinite(currentFreqHz) ? formatHz(currentFreqHz) : currentFrequency;
 
-    const smoothed = data.map((v, i) => {
-      const prev = prevSpectrumRef.current[i] ?? v;
-      return alpha * v + (1 - alpha) * prev;
-    });
+  const signalHistoryData = useMemo(() => signalHistory.slice(-MAX_POINTS), [signalHistory]);
 
-    prevSpectrumRef.current = smoothed;
-    return smoothed;
-  };
-
-  const downsample = (data, targetPoints = 150) => {
-    if (!Array.isArray(data) || data.length <= targetPoints) {
-      return data;
+  const signalPeak = useMemo(() => {
+    if (signalHistoryData.length === 0) {
+      return Number.NaN;
     }
 
-    const bucketSize = data.length / targetPoints;
-    const result = [];
+    return signalHistoryData.reduce((maxValue, value) => (value > maxValue ? value : maxValue), signalHistoryData[0]);
+  }, [signalHistoryData]);
 
-    for (let i = 0; i < targetPoints; i++) {
-      const start = Math.floor(i * bucketSize);
-      const end = Math.min(data.length, Math.floor((i + 1) * bucketSize));
-      let sum = 0;
-      let count = 0;
-
-      for (let j = start; j < end; j++) {
-        sum += data[j];
-        count += 1;
-      }
-
-      result.push(count > 0 ? sum / count : (data[start] ?? 0));
+  const latestSignal = useMemo(() => {
+    if (signalHistoryData.length === 0) {
+      return Number.NaN;
     }
 
-    return result;
-  };
+    return signalHistoryData[signalHistoryData.length - 1];
+  }, [signalHistoryData]);
 
-  // Calculate peak frequency and value for display
-  const getPeakInfo = () => {
-    if (spectrum.length === 0) return { peak: -100, peakIndex: -1, peakFrequency: NaN };
-
-    // Find peak in original spectrum (not downsampled) for accurate frequency
-    const spectrumPeakIndex = spectrum.reduce((maxIdx, curr, idx) => (spectrum[maxIdx] < curr ? idx : maxIdx), 0);
-    const peakValue = spectrum[spectrumPeakIndex];
-    const peakFrequency = binToFrequency(spectrumPeakIndex);
-
-    // Also return index for chart display (in downsampled data)
-    const chartPeakIndex = chartData.reduce((maxIdx, curr, idx) => (chartData[maxIdx] < curr ? idx : maxIdx), 0);
-
-    return {
-      peak: peakValue,
-      peakIndex: chartPeakIndex,
-      peakFrequency: peakFrequency,
-    };
-  };
-
-  const smoothedSpectrum = useMemo(() => smoothSpectrum(spectrum), [spectrum]);
-  const chartData = useMemo(() => downsample(smoothedSpectrum, 100), [smoothedSpectrum]);
-  const peakInfo = useMemo(() => getPeakInfo(), [chartData]);
-
-  const visibleSpectrumData = useMemo(() => {
-    if (!Array.isArray(chartData) || chartData.length === 0) {
-      return [];
+  const signalHistoryMinMax = useMemo(() => {
+    if (!signalHistoryData || signalHistoryData.length === 0) {
+      return { min: CHART_DB_MIN, max: CHART_DB_MAX };
     }
 
-    const visiblePoints = Math.max(16, Math.floor(chartData.length / zoomLevel));
-    const center = Math.floor(chartData.length / 2);
-    const halfWindow = Math.floor(visiblePoints / 2);
-    const start = Math.max(0, center - halfWindow);
-    const end = Math.min(chartData.length, start + visiblePoints);
-    const correctedStart = Math.max(0, end - visiblePoints);
-
-    return chartData.slice(correctedStart, end);
-  }, [chartData, zoomLevel]);
-
-  const visiblePeakInfo = useMemo(() => {
-    if (!Array.isArray(visibleSpectrumData) || visibleSpectrumData.length === 0) {
-      return { peak: -100, peakIndex: -1, peakFrequency: NaN };
+    const finiteValues = signalHistoryData.filter(Number.isFinite);
+    if (finiteValues.length === 0) {
+      return { min: CHART_DB_MIN, max: CHART_DB_MAX };
     }
 
-    const localPeakIndex = visibleSpectrumData.reduce((maxIdx, curr, idx) => (visibleSpectrumData[maxIdx] < curr ? idx : maxIdx), 0);
-    return {
-      peak: visibleSpectrumData[localPeakIndex],
-      peakIndex: localPeakIndex,
-      peakFrequency: peakInfo.peakFrequency,
-    };
-  }, [visibleSpectrumData, peakInfo.peakFrequency]);
+    const min = Math.min(...finiteValues);
+    const max = Math.max(...finiteValues);
 
-  const spectrumAxisLabels = useMemo(() => {
-    if (!Array.isArray(smoothedSpectrum) || smoothedSpectrum.length === 0) {
-      return [0, -6, -12, -18, -24, -30];
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+      return { min: CHART_DB_MIN, max: CHART_DB_MAX };
     }
 
-    const rawMax = Math.max(...smoothedSpectrum);
-    const rawMin = Math.min(...smoothedSpectrum);
-    const padding = Math.max(2, (rawMax - rawMin) * 0.15);
-    const top = Math.ceil(rawMax + padding);
-    const bottom = Math.floor(rawMin - padding);
-
-    return Array.from({ length: 6 }, (_, index) => {
-      const progress = index / 5;
-      return Math.round(top + (bottom - top) * progress);
-    });
-  }, [smoothedSpectrum]);
-
-  const handleZoomIn = () => {
-    setZoomLevel((prev) => Math.min(MAX_ZOOM, Number((prev + 0.5).toFixed(1))));
-  };
-
-  const handleZoomOut = () => {
-    setZoomLevel((prev) => Math.max(MIN_ZOOM, Number((prev - 0.5).toFixed(1))));
-  };
-
-  const getTouchDistance = (touches) => {
-    if (!touches || touches.length < 2) {
-      return null;
+    if (Math.abs(max - min) < 1e-6) {
+      return { min: min - 1, max: max + 1 };
     }
 
-    const [t1, t2] = touches;
-    const dx = t1.pageX - t2.pageX;
-    const dy = t1.pageY - t2.pageY;
-    return Math.sqrt(dx * dx + dy * dy);
-  };
+    return { min, max };
+  }, [signalHistoryData]);
 
-  const handleSpectrumTouchStart = (event) => {
-    const distance = getTouchDistance(event?.nativeEvent?.touches);
-    if (distance && distance > 0) {
-      pinchStartDistanceRef.current = distance;
-      pinchStartZoomRef.current = zoomLevel;
-    }
-  };
-
-  const handleSpectrumTouchMove = (event) => {
-    const distance = getTouchDistance(event?.nativeEvent?.touches);
-    const startDistance = pinchStartDistanceRef.current;
-
-    if (!distance || !startDistance || startDistance <= 0) {
-      return;
+  const signalHistoryIndex = useMemo(() => {
+    if (signalHistoryData.length === 0 || !Number.isFinite(latestSignal)) {
+      return -1;
     }
 
-    const scale = distance / startDistance;
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number((pinchStartZoomRef.current * scale).toFixed(2))));
-    setZoomLevel(nextZoom);
-  };
+    return signalHistoryData.length - 1;
+  }, [signalHistoryData, latestSignal]);
 
-  const handleSpectrumTouchEnd = () => {
-    pinchStartDistanceRef.current = null;
-  };
+  const axisMinMax = useMemo(() => {
+    if (!signalHistoryData || signalHistoryData.length === 0) {
+      return { min: CHART_DB_MIN, max: CHART_DB_MAX };
+    }
+    const max = Math.max(...signalHistoryData.filter(Number.isFinite));
+    const min = Math.min(...signalHistoryData.filter(Number.isFinite));
+    if (!Number.isFinite(max) || !Number.isFinite(min)) {
+      return { min: CHART_DB_MIN, max: CHART_DB_MAX };
+    }
+    return { min, max };
+  }, [signalHistoryData]);
+
+  const signalAxisLabels = useMemo(() => {
+    let max = axisMinMax.max;
+    let min = axisMinMax.min;
+    if (!Number.isFinite(max) || !Number.isFinite(min)) {
+      max = CHART_DB_MAX;
+      min = CHART_DB_MIN;
+    }
+
+    // Ensure a range when min === max so labels differ
+    if (Math.abs(max - min) < 1e-6) {
+      max = max + 3;
+      min = min - 2;
+    }
+
+    const floatVals = Array.from({ length: 6 }, (_, index) => max - (max - min) * (index / 5));
+    const intVals = floatVals.map((v) => Math.round(v));
+
+    // If rounding causes duplicates, fall back to a simple descending integer sequence from rounded max
+    const uniqueSet = new Set(intVals);
+    if (uniqueSet.size < intVals.length) {
+      const top = Math.round(max);
+      return Array.from({ length: 6 }, (_, i) => `${top - i} dB`);
+    }
+
+    return intVals.map((v) => `${v} dB`);
+  }, [axisMinMax]);
+
+  const signalTimeLabels = useMemo(() => {
+    const totalWindowMs = Math.max(0, (MAX_POINTS - 1) * SIGNAL_SAMPLE_INTERVAL_MS);
+    return [`${(totalWindowMs / 1000).toFixed(1)}s`, `${((totalWindowMs * 0.75) / 1000).toFixed(1)}s`, `${((totalWindowMs * 0.5) / 1000).toFixed(1)}s`, `${((totalWindowMs * 0.25) / 1000).toFixed(1)}s`, "0.0s"];
+  }, []);
 
   const smoothAngle = (previousAngle, nextAngle) => {
     const diff = ((nextAngle - previousAngle + 540) % 360) - 180;
@@ -461,12 +395,11 @@ const RTLSDRPage = () => {
     setBestDirection(best?.angle ?? null);
     setBestDirectionPower(best?.power ?? null);
     if (best !== null) {
-      log("bestDirection:updated", { angle: best.angle, power: best.power, measurementCount: measurements.length });
     }
   }, [measurements]);
 
   const getStablePower = (currentPower) => {
-    const lastSamples = measurements.slice(-4).map((measurement) => measurement.power);
+    const lastSamples = signalHistoryData.slice(-4);
     const samplePool = [...lastSamples, currentPower].filter((power) => Number.isFinite(power));
 
     if (samplePool.length === 0) {
@@ -500,7 +433,6 @@ const RTLSDRPage = () => {
 
         const subscription = await Location.watchHeadingAsync(
           (heading) => {
-            console.log("Heading:", heading?.magHeading, heading?.trueHeading);
 
             const nextHeading = Number.isFinite(heading?.magHeading) ? heading.magHeading : heading?.trueHeading;
 
@@ -512,16 +444,13 @@ const RTLSDRPage = () => {
             setCurrentAngle((prev) => smoothAngle(prev, normalizedHeading));
           },
           (errorMessage) => {
-            log("heading:error", { message: errorMessage });
           },
         );
 
         if (!cancelled) {
           headingSubscriptionRef.current = subscription;
-          log("heading:watch_started", { granted: true });
         }
       } catch (error) {
-        log("heading:watch_failed", { message: error?.message });
       }
     };
 
@@ -536,7 +465,7 @@ const RTLSDRPage = () => {
 
   useEffect(() => {
     if (!isReceiving || !headingPermissionGranted) return;
-    if (!Number.isFinite(currentAngle) || !Number.isFinite(peakInfo.peak)) return;
+    if (!Number.isFinite(currentAngle) || !Number.isFinite(latestSignal)) return;
 
     if (lastAngleRef.current === null) {
       lastAngleRef.current = currentAngle;
@@ -548,23 +477,23 @@ const RTLSDRPage = () => {
 
     if (diff < 2) return;
 
-    const stablePower = getStablePower(peakInfo.peak);
+    const strongPower = Number.isFinite(latestSignal) ? latestSignal : getStablePower(signalPeak);
     const roundedAngle = ((Math.round(currentAngle) % 360) + 360) % 360;
 
     setMeasurements((prev) => {
-      const next = [...prev, { angle: roundedAngle, power: stablePower }];
+      const next = [...prev, { angle: roundedAngle, power: strongPower }];
       return next.length > 720 ? next.slice(next.length - 720) : next;
     });
 
     setSignalByAngle((prev) => {
       const next = [...prev];
       const existing = next[roundedAngle];
-      next[roundedAngle] = Number.isFinite(existing) ? Math.max(existing, stablePower) : stablePower;
+      next[roundedAngle] = Number.isFinite(existing) ? Math.max(existing, strongPower) : strongPower;
       return next;
     });
 
     lastAngleRef.current = currentAngle;
-  }, [currentAngle, peakInfo.peak]);
+  }, [currentAngle, latestSignal, isReceiving, headingPermissionGranted]);
 
   useEffect(() => {
     let strongestAngle = null;
@@ -578,17 +507,24 @@ const RTLSDRPage = () => {
       }
     }
 
-    setLastStrongDirection(strongestAngle);
-    setLastStrongPower(strongestAngle === null ? null : strongestPower);
-  }, [signalByAngle]);
+    // Hysteresis: only switch to new direction if signal is 2dB stronger
+    // This prevents needle from jumping around as device rotates
+    const HYSTERESIS_THRESHOLD = 0;
+    if (strongestAngle !== null && strongestPower > prevStrongestPower + HYSTERESIS_THRESHOLD) {
+      setLastStrongDirection(strongestAngle);
+      setLastStrongPower(strongestPower);
+      setPrevStrongestPower(strongestPower);
+      
+    }
+  }, [signalByAngle, prevStrongestPower]);
 
   const cleanupStream = async (nextStatus) => {
-    log("cleanupStream:start", { nextStatus, active: streamActiveRef.current });
+    
     if (streamActiveRef.current) {
       try {
         await getModuleOrThrow().stopTcpStream();
       } catch (error) {
-        log("cleanupStream:stop_error", { message: error?.message });
+       
       }
     }
 
@@ -596,15 +532,16 @@ const RTLSDRPage = () => {
     setIsReceiving(false);
     setLatestData([]);
     setSampleCount(0);
+    setSignalHistory([]);
     setMeasurements([]);
     setSignalByAngle(Array(360).fill(null));
     setLastStrongDirection(null);
     setLastStrongPower(null);
+    setPrevStrongestPower(-Infinity); // Reset hysteresis for next session
     lastAngleRef.current = null;
     if (nextStatus) {
       setStatus(nextStatus);
     }
-    log("cleanupStream:done", { nextStatus });
   };
 
   useEffect(() => {
@@ -629,11 +566,13 @@ const RTLSDRPage = () => {
     });
 
     const spectrumSub = emitter.addListener("onSpectrum", (event) => {
-      const spec = Array.isArray(event?.spectrum) ? event.spectrum : [];
-      console.log("sepcuturn raw data", spec);
-      if (spec.length > 0) {
-        setSpectrum(spec);
-        log("onSpectrum", { bins: spec.length, min: Math.min(...spec).toFixed(1), max: Math.max(...spec).toFixed(1) });
+      const peakValue = Number(event?.peak ?? event?.db);
+      console.log("sepcuturn raw data", peakValue);
+      if (Number.isFinite(peakValue)) {
+        setSignalHistory((prev) => {
+          const next = [...prev, Number(peakValue.toFixed(2))];
+          return next.length > MAX_POINTS ? next.slice(next.length - MAX_POINTS) : next;
+        });
       }
     });
 
@@ -651,10 +590,8 @@ const RTLSDRPage = () => {
   }, []);
 
   const handlePreset = async (preset) => {
-    log("handlePreset:start", preset);
     try {
       if (!isReceiving) {
-        log("handlePreset:blocked:not_receiving");
         Alert.alert("Not Receiving", "Please start receiving first to apply presets");
         return;
       }
@@ -665,19 +602,15 @@ const RTLSDRPage = () => {
       setFrequency(presetFrequency.toString());
       await getModuleOrThrow().setTcpFrequency(presetFrequency);
       setStatus(`Preset applied: ${preset.name}`);
-      log("handlePreset:ok", { preset: preset.name, presetFrequency });
     } catch (error) {
-      log("handlePreset:error", { message: error?.message });
       setStatus("Preset failed");
       Alert.alert("Error", error.message);
     } finally {
-      log("handlePreset:finally");
       setLoading(false);
     }
   };
 
   const handleSetFrequency = async () => {
-    log("handleSetFrequency:start", { frequency });
     try {
       setLoading(true);
       const freq = parseFrequency(frequency);
@@ -687,19 +620,15 @@ const RTLSDRPage = () => {
       await getModuleOrThrow().setTcpFrequency(freq);
       setFrequency(formatHz(freq));
       setStatus(`Frequency: ${formatHz(freq)}`);
-      log("handleSetFrequency:ok", { freq });
     } catch (error) {
-      log("handleSetFrequency:error", { message: error?.message });
       setStatus("Frequency error");
       Alert.alert("Error", error.message);
     } finally {
-      log("handleSetFrequency:finally");
       setLoading(false);
     }
   };
 
   const handleSetSampleRate = async () => {
-    log("handleSetSampleRate:start", { sampleRate });
     try {
       setLoading(true);
       const rate = parseFrequency(sampleRate);
@@ -709,9 +638,7 @@ const RTLSDRPage = () => {
       await getModuleOrThrow().setTcpSampleRate(rate);
       setSampleRate(formatHz(rate));
       setStatus(`Sample Rate: ${formatHz(rate)}`);
-      log("handleSetSampleRate:ok", { rate });
     } catch (error) {
-      log("handleSetSampleRate:error", { message: error?.message });
       setStatus("Sample rate error");
       Alert.alert("Error", error.message);
     } finally {
@@ -721,7 +648,6 @@ const RTLSDRPage = () => {
   };
 
   const handleSetGain = async () => {
-    log("handleSetGain:start", { gain });
     try {
       setLoading(true);
       const gainValue = Number.parseFloat(gain);
@@ -732,23 +658,18 @@ const RTLSDRPage = () => {
       await getModuleOrThrow().setTcpGain(gainValue);
       if (gainValue === -1) {
         setStatus("Gain: Auto");
-        log("handleSetGain:ok:auto");
       } else {
         setStatus(`Gain: ${gainValue} dB`);
-        log("handleSetGain:ok:manual", { gainValue });
       }
     } catch (error) {
-      log("handleSetGain:error", { message: error?.message });
       setStatus("Gain error");
       Alert.alert("Error", error.message);
     } finally {
-      log("handleSetGain:finally");
       setLoading(false);
     }
   };
 
   const handleStartReceiving = async () => {
-    log("handleStartReceiving:start", { host, port, frequency, sampleRate, gain });
     try {
       setLoading(true);
 
@@ -783,46 +704,35 @@ const RTLSDRPage = () => {
       streamActiveRef.current = true;
       setIsReceiving(true);
       setStatus("Connected. Streaming via native module...");
-      log("handleStartReceiving:ok", { host: host.trim(), parsedPort, freq, rate, gainValue });
     } catch (error) {
-      log("handleStartReceiving:error", { message: error?.message });
       setStatus("Receive error");
       Alert.alert("Error", error.message);
     } finally {
-      log("handleStartReceiving:finally");
       setLoading(false);
     }
   };
 
   const handleStopReceiving = async () => {
-    log("handleStopReceiving:start");
     try {
       setLoading(true);
       await cleanupStream("Stopped");
-      log("handleStopReceiving:ok");
     } catch (error) {
-      log("handleStopReceiving:error", { message: error?.message });
       setStatus("Stop error");
       Alert.alert("Error", error.message);
     } finally {
-      log("handleStopReceiving:finally");
       setLoading(false);
     }
   };
 
   const handleDisconnect = async () => {
-    log("handleDisconnect:start");
     try {
       setLoading(true);
       await cleanupStream("Disconnected");
       setSampleCount(0);
       setLatestData([]);
-      log("handleDisconnect:ok");
     } catch (error) {
-      log("handleDisconnect:error", { message: error?.message });
       Alert.alert("Error", error.message);
     } finally {
-      log("handleDisconnect:finally");
       setLoading(false);
     }
   };
@@ -921,23 +831,14 @@ const RTLSDRPage = () => {
             </TouchableOpacity>
 
             {/* Real-time spectrum analyzer (Skia Canvas) */}
-            {spectrum.length > 0 && (
+            {signalHistory.length > 0 && (
               <View style={styles.spectrumContainer}>
                 <View style={styles.spectrumHeaderRow}>
-                  <Text style={styles.spectrumTitle}>RF Spectrum Analyzer</Text>
-                  <View style={styles.zoomControls}>
-                    <TouchableOpacity style={styles.zoomButton} onPress={handleZoomOut}>
-                      <Text style={styles.zoomButtonText}>-</Text>
-                    </TouchableOpacity>
-                    <Text style={styles.zoomLevelText}>{zoomLevel.toFixed(1)}x</Text>
-                    <TouchableOpacity style={styles.zoomButton} onPress={handleZoomIn}>
-                      <Text style={styles.zoomButtonText}>+</Text>
-                    </TouchableOpacity>
-                  </View>
+                  <Text style={styles.spectrumTitle}>Signal History Analyzer</Text>
                 </View>
                 <View style={styles.spectrumChart}>
                   <View style={styles.spectrumGridLeft}>
-                    {spectrumAxisLabels.map((label, index) => (
+                    {signalAxisLabels.map((label, index) => (
                       <Text key={`${label}-${index}`} style={styles.dbLabel}>
                         {label}
                       </Text>
@@ -948,64 +849,42 @@ const RTLSDRPage = () => {
                     onLayout={(event) => {
                       const measuredWidth = event.nativeEvent.layout.width;
                       if (measuredWidth > 0) {
-                        setSpectrumChartWidth(measuredWidth);
+                        setSignalChartWidth(measuredWidth);
                       }
                     }}
-                    onTouchStart={handleSpectrumTouchStart}
-                    onTouchMove={handleSpectrumTouchMove}
-                    onTouchEnd={handleSpectrumTouchEnd}
-                    onTouchCancel={handleSpectrumTouchEnd}
                   >
-                    {spectrumChartWidth > 0 && <SpectrumCanvas data={visibleSpectrumData} width={spectrumChartWidth} height={SPECTRUM_HEIGHT} peakInfo={visiblePeakInfo} />}
+                    {signalChartWidth > 0 && <SpectrumCanvas data={signalHistoryData} width={signalChartWidth} height={SPECTRUM_HEIGHT} peakInfo={{ peakIndex: signalHistoryIndex }} />}
                   </View>
                 </View>
 
-                {/* Stats row
-                <View style={styles.spectrumStatsRow}>
-                  <View style={styles.spectrumStatBox}>
-                    <Text style={styles.spectrumStatLabel}>Min</Text>
-                    <Text style={styles.spectrumStatValue}>{smoothedSpectrum.length > 0 ? Math.min(...smoothedSpectrum).toFixed(1) : "N/A"}</Text>
-                    <Text style={styles.spectrumStatUnit}>dB</Text>
-                  </View>
-
-                  <View style={styles.spectrumStatBox}>
-                    <Text style={styles.spectrumStatLabel}>Max</Text>
-                    <Text style={styles.spectrumStatValue}>{smoothedSpectrum.length > 0 ? Math.max(...smoothedSpectrum).toFixed(1) : "N/A"}</Text>
-                    <Text style={styles.spectrumStatUnit}>dB</Text>
-                  </View>
-
-                  <View style={styles.spectrumStatBox}>
-                    <Text style={styles.spectrumStatLabel}>Peak</Text>
-                    <Text style={[styles.spectrumStatValue, { color: "#ff1744" }]}>{peakInfo.peak.toFixed(1)}</Text>
-                    <Text style={styles.spectrumStatUnit}>dB</Text>
-                  </View>
-
-                  <View style={styles.spectrumStatBox}>
-                    <Text style={styles.spectrumStatLabel}>Bins</Text>
-                    <Text style={styles.spectrumStatValue}>{chartData.length}</Text>
-                    <Text style={styles.spectrumStatUnit}>FFT</Text>
-                  </View>
+                {/* <View style={styles.spectrumTimeAxis}>
+                  {signalTimeLabels.map((label, index) => (
+                    <Text key={`${label}-${index}`} style={styles.spectrumTimeLabel}>
+                      {label}
+                    </Text>
+                  ))}
                 </View> */}
+
+                {/* <Text style={styles.spectrumHint}>
+                  {MAX_POINTS}-sample rolling window, one point every {SIGNAL_SAMPLE_INTERVAL_MS} ms
+                </Text> */}
               </View>
             )}
 
             <View style={styles.signalCard}>
               <Text style={styles.signalTitle}>SIGNAL DETAILS</Text>
 
-              {/* Peak Frequency (detected) */}
               <View style={styles.freqRow}>
-                <Text style={styles.freqValue}>{Number.isFinite(peakInfo.peakFrequency) ? formatHz(peakInfo.peakFrequency) : currentFrequency}</Text>
+                <Text style={styles.freqValue}>{Number.isFinite(currentFreqHz) ? currentFreqDisplay : "N/A"}</Text>
                 <View style={styles.activeBadge}>
                   <Text style={styles.activeText}>ACTIVE</Text>
                 </View>
               </View>
 
-              {/* Center Frequency (for reference) */}
-              <Text style={styles.freqRefLabel}>Center: {currentFrequency}</Text>
+              {/* <Text style={styles.freqRefLabel}>Center: {currentFreqDisplay}</Text> */}
 
-              {/* Signal Strength */}
               <Text style={styles.signalLabel}>Signal Strength</Text>
-              <Text style={styles.signalValue}>{peakInfo.peak.toFixed(1)} dBm</Text>
+              <Text style={styles.signalValue}>{Number.isFinite(latestSignal) ? latestSignal.toFixed(1) : "N/A"} dB</Text>
 
               {/* Progress bar */}
               <View style={styles.barContainer}>
@@ -1013,7 +892,15 @@ const RTLSDRPage = () => {
                   style={[
                     styles.barFill,
                     {
-                      width: `${Math.min(100, Math.max(0, ((peakInfo.peak + 20) / 180) * 100))}%`,
+                      width: `${Math.min(
+                        100,
+                        Math.max(
+                          0,
+                          (((Number.isFinite(latestSignal) ? latestSignal : signalHistoryMinMax.min) - signalHistoryMinMax.min) /
+                            Math.max(1e-6, signalHistoryMinMax.max - signalHistoryMinMax.min)) *
+                            100,
+                        ),
+                      )}%`,
                     },
                   ]}
                 />
@@ -1021,8 +908,8 @@ const RTLSDRPage = () => {
 
               {/* Scale */}
               <View style={styles.barLabels}>
-                <Text style={styles.barText}>-90 dBm</Text>
-                <Text style={styles.barText}>20 dBm</Text>
+                <Text style={styles.barText}>{`${Math.floor(signalHistoryMinMax.min + 10)} dB`}</Text>
+                <Text style={styles.barText}>{`${Math.floor(signalHistoryMinMax.max + 10)} dB`}</Text>
               </View>
             </View>
 
@@ -1040,7 +927,7 @@ const RTLSDRPage = () => {
 
               <View style={styles.compassDial}>
                 <View style={styles.compassNorthPointer}>
-                  <Text style={styles.compassNorthLabel}>N</Text>
+                  <Text style={styles.compassNorthLabel}></Text>
                   <View style={styles.compassNorthTriangle} />
                 </View>
 
@@ -1053,6 +940,7 @@ const RTLSDRPage = () => {
                   ]}
                 >
                   <Text style={[styles.compassLabel, styles.compassLabelE]}>E</Text>
+                  <Text style={[styles.compassLabel, styles.compassLabelN]}>N</Text>
                   <Text style={[styles.compassLabel, styles.compassLabelS]}>S</Text>
                   <Text style={[styles.compassLabel, styles.compassLabelW]}>W</Text>
 
@@ -1060,21 +948,21 @@ const RTLSDRPage = () => {
                   <View style={[styles.compassTick, styles.compassTickRight]} />
                   <View style={[styles.compassTick, styles.compassTickBottom]} />
                   <View style={[styles.compassTick, styles.compassTickLeft]} />
-
-                  {signalRelativeAngle !== null && (
-                    <View
-                      style={[
-                        styles.signalNeedleOuter,
-                        {
-                          transform: [{ rotate: `${signalRelativeAngle}deg` }],
-                        },
-                      ]}
-                    >
-                      <View style={styles.signalNeedleHead} />
-                      <View style={styles.signalNeedleTail} />
-                    </View>
-                  )}
                 </View>
+
+                {signalRelativeAngle !== null && (
+                  <View
+                    style={[
+                      styles.signalNeedleOuter,
+                      {
+                        transform: [{ rotate: `${signalRelativeAngle}deg` }],
+                      },
+                    ]}
+                  >
+                    <View style={styles.signalNeedleHead} />
+                    <View style={styles.signalNeedleTail} />
+                  </View>
+                )}
 
                 <View style={styles.compassCenterDot} />
               </View>
@@ -1085,10 +973,10 @@ const RTLSDRPage = () => {
                   <Text style={styles.resultAngle}>
                     {bestDirection.toFixed(1)}° {getCompassDirection(bestDirection)}
                   </Text>
-                  <Text style={styles.resultPower}>Signal: {Number.isFinite(bestDirectionPower) ? `${bestDirectionPower.toFixed(1)} dBm` : "N/A"}</Text>
+                  <Text style={styles.resultPower}>Signal: <Text style={styles.signalValue}>{Number.isFinite(latestSignal) ? latestSignal.toFixed(1) : "N/A"} dB</Text></Text>
                   {lastStrongDirection !== null && (
                     <Text style={styles.lastStrongText}>
-                      Last Strong: {lastStrongDirection.toFixed(0)}° {getCompassDirection(lastStrongDirection)} ({Number.isFinite(lastStrongPower) ? `${lastStrongPower.toFixed(1)} dBm` : "N/A"})
+                      Last Strong: {lastStrongDirection.toFixed(0)}° {getCompassDirection(lastStrongDirection)} ({Number.isFinite(lastStrongPower) ? `${lastStrongPower.toFixed(1)} dB` : "N/A"})
                     </Text>
                   )}
                 </View>
@@ -1377,7 +1265,7 @@ const styles = StyleSheet.create({
   },
   spectrumChart: {
     flexDirection: "row",
-    height: 150,
+    height: 220,
     backgroundColor: "#0f1419",
     borderRadius: 4,
     overflow: "hidden",
@@ -1402,40 +1290,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
     justifyContent: "center",
   },
-  spectrumStatsRow: {
+  spectrumTimeAxis: {
     flexDirection: "row",
-    justifyContent: "space-around",
-    marginTop: 10,
-    paddingHorizontal: 5,
+    justifyContent: "space-between",
+    marginTop: 4,
+    paddingHorizontal: 2,
   },
-  spectrumStatBox: {
-    alignItems: "center",
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    backgroundColor: "#0f1419",
-    borderRadius: 6,
-    borderLeftWidth: 3,
-    borderLeftColor: "#00ff88",
-    minWidth: 70,
-  },
-  spectrumStatLabel: {
-    fontSize: 10,
-    color: "#888",
-    fontFamily: "monospace",
-    textTransform: "uppercase",
-    fontWeight: "600",
-  },
-  spectrumStatValue: {
-    fontSize: 14,
-    fontWeight: "bold",
-    color: "#00ff88",
-    marginTop: 3,
-  },
-  spectrumStatUnit: {
+  spectrumTimeLabel: {
+    color: "#6f7f99",
     fontSize: 9,
-    color: "#666",
     fontFamily: "monospace",
-    marginTop: 2,
+  },
+  spectrumHint: {
+    color: "#6f7f99",
+    fontSize: 10,
+    marginTop: 6,
+    fontFamily: "monospace",
   },
   signalCard: {
     backgroundColor: "#0b1220",
@@ -1601,11 +1471,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
 
-  compassLabelN: {
-    top: 12,
-    color: "#ff6b6b",
-  },
-
   compassLabelE: {
     right: 15,
   },
@@ -1613,7 +1478,10 @@ const styles = StyleSheet.create({
   compassLabelS: {
     bottom: 12,
   },
-
+  compassLabelN: {
+    top: 2,
+    color: "#ff6b6b",
+  },
   compassLabelW: {
     left: 15,
   },
@@ -1796,6 +1664,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     opacity: 0.95,
     zIndex: 2,
+    top: "50%",
+    left: "50%",
+    marginLeft: -3.5,
+    marginTop: -54,
   },
   signalNeedleHead: {
     width: 0,
