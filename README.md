@@ -1926,3 +1926,286 @@ Dolcine
 └─ test-mqtt-format.js
 
 ```
+```
+Dolcine1
+├─ android
+│  ├─ app
+│  │  ├─ .cxx
+│  │  │  ├─ Debug
+│  │  │  │  └─ 561e6063
+│  │  │  │     ├─ arm64-v8a
+│  │  │  │     │  ├─ .cmake
+│  │  │  │     │  │  └─ api
+│  │  │  │     │  │     └─ v1
+│  │  │  │     │  │        ├─ query
+│  │  │  │     │  │        │  └─ client-agp
+│  │  │  │     │  │        │     ├─ cache-v2
+│  │  │  │     │  │        │     ├─ cmakeFiles-v1
+│  │  │  │     │  │        │     └─ codemodel-v2
+│  │  │  │     │  │        └─ reply
+│  │  │  │     │  │           ├─ cache-v2-d9ea7a014893764326f9.json
+│  │  │  │     │  │           ├─ cmakeFiles-v1-96a56977fb5c8169a2c9.json
+│  │  │  │     │  │           ├─ codemodel-v2-2cdd3d11eb159cf50de4.json
+│  │  │  │     │  │           ├─ directory-.-Debug-d0094a50bb2071803777.json
+│  │  │  │     │  │           ├─ index-2026-05-09T04-49-36-0697.json
+│  │  │  │     │  │           └─ target-native-lib-Debug-1d8f3866792c007e3aa7.json
+│  │  │  │     │  ├─ .ninja_deps
+│  │  │  │     │  ├─ .ninja_log
+│  │  │  │     │  ├─ additional_project_files.txt
+│  │  │  │     │  ├─ android_gradle_build.json
+│  │  │  │     │  ├─ android_gradle_build_mini.json
+│  │  │  │     │  ├─ build.ninja
+│  │  │  │     │  ├─ build_file_index.txt
+│  │  │  │     │  ├─ CMakeCache.txt
+│  │  │  │     │  ├─ CMakeFiles
+│  │  │  │     │  │  ├─ 3.22.1-g37088a8-dirty
+│  │  │  │     │  │  │  ├─ CMakeCCompiler.cmake
+│  │  │  │     │  │  │  ├─ CMakeCXXCompiler.cmake
+│  │  │  │     │  │  │  ├─ CMakeDetermineCompilerABI_C.bin
+│  │  │  │     │  │  │  ├─ CMakeDetermineCompilerABI_CXX.bin
+│  │  │  │     │  │  │  ├─ CMakeSystem.cmake
+│  │  │  │     │  │  │  ├─ CompilerIdC
+│  │  │  │     │  │  │  │  ├─ CMakeCCompilerId.c
+│  │  │  │     │  │  │  │  ├─ CMakeCCompilerId.o
+│  │  │  │     │  │  │  │  └─ tmp
+│  │  │  │     │  │  │  └─ CompilerIdCXX
+│  │  │  │     │  │  │     ├─ CMakeCXXCompilerId.cpp
+│  │  │  │     │  │  │     ├─ CMakeCXXCompilerId.o
+│  │  │  │     │  │  │     └─ tmp
+│  │  │  │     │  │  ├─ cmake.check_cache
+│  │  │  │     │  │  ├─ CMakeOutput.log
+│  │  │  │     │  │  ├─ CMakeTmp
+│  │  │  │     │  │  ├─ native-lib.dir
+│  │  │  │     │  │  │  └─ native-lib.cpp.o
+│  │  │  │     │  │  ├─ rules.ninja
+│  │  │  │     │  │  └─ TargetDirectories.txt
+│  │  │  │     │  ├─ cmake_install.cmake
+│  │  │  │     │  ├─ compile_commands.json
+│  │  │  │     │  ├─ compile_commands.json.bin
+│  │  │  │     │  ├─ configure_fingerprint.bin
+│  │  │  │     │  ├─ metadata_generation_command.txt
+│  │  │  │     │  ├─ prefab_config.json
+│  │  │  │     │  └─ symbol_folder_index.txt
+│  │  │  │     └─ hash_key.txt
+│  │  │  └─ tools
+│  │  │     └─ debug
+│  │  │        └─ arm64-v8a
+│  │  │           └─ compile_commands.json
+│  │  ├─ build.gradle
+│  │  ├─ proguard-rules.pro
+│  │  └─ src
+│  │     ├─ debug
+│  │     │  └─ AndroidManifest.xml
+│  │     └─ main
+│  │        ├─ AndroidManifest.xml
+│  │        ├─ cpp
+│  │        │  ├─ CMakeLists.txt
+│  │        │  ├─ libusb
+│  │        │  │  └─ include
+│  │        │  │     └─ libusb.h
+│  │        │  ├─ native-lib.cpp
+│  │        │  └─ rtl-sdr
+│  │        │     └─ include
+│  │        │        ├─ rtl-sdr.h
+│  │        │        ├─ rtl-sdr_export.h
+│  │        │        └─ tuner_e4k.h
+│  │        ├─ java
+│  │        │  └─ com
+│  │        │     └─ dolcine
+│  │        │        ├─ MainActivity.kt
+│  │        │        ├─ MainApplication.kt
+│  │        │        ├─ NativeBridge.java
+│  │        │        ├─ NativeBridgeModule.java
+│  │        │        └─ NativeBridgePackage.java
+│  │        ├─ jniLibs
+│  │        │  └─ arm64-v8a
+│  │        │     ├─ librtlsdr.so
+│  │        │     └─ libusb1.0.so
+│  │        └─ res
+│  │           ├─ drawable
+│  │           │  ├─ ic_launcher_background.xml
+│  │           │  └─ rn_edit_text_material.xml
+│  │           ├─ drawable-hdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ drawable-mdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ drawable-xhdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ drawable-xxhdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ drawable-xxxhdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ mipmap-anydpi-v26
+│  │           │  ├─ ic_launcher.xml
+│  │           │  └─ ic_launcher_round.xml
+│  │           ├─ mipmap-hdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ mipmap-mdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ mipmap-xhdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ mipmap-xxhdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ mipmap-xxxhdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ values
+│  │           │  ├─ colors.xml
+│  │           │  ├─ strings.xml
+│  │           │  └─ styles.xml
+│  │           └─ values-night
+│  │              └─ colors.xml
+│  ├─ build.gradle
+│  ├─ gradle
+│  │  └─ wrapper
+│  │     ├─ gradle-wrapper.jar
+│  │     └─ gradle-wrapper.properties
+│  ├─ gradle.properties
+│  ├─ gradlew
+│  ├─ gradlew.bat
+│  ├─ hs_err_pid10152.log
+│  └─ settings.gradle
+├─ app
+│  ├─ index.jsx
+│  └─ _layout.jsx
+├─ app.json
+├─ assets
+│  ├─ fonts
+│  │  └─ SpaceMono-Regular.ttf
+│  └─ images
+│     ├─ Drone.svg
+│     ├─ favicon.png
+│     ├─ Logo.png
+│     ├─ Splash.png
+│     └─ x-favicon.png
+├─ babel.config.js
+├─ dd.js
+├─ eas.json
+├─ eslint.config.js
+├─ index.js
+├─ metro.config.js
+├─ package-lock.json
+├─ package.json
+└─ README.md
+
+```
+```
+Dolcine1
+├─ android
+│  ├─ app
+│  │  ├─ build.gradle
+│  │  ├─ proguard-rules.pro
+│  │  └─ src
+│  │     ├─ debug
+│  │     │  └─ AndroidManifest.xml
+│  │     └─ main
+│  │        ├─ AndroidManifest.xml
+│  │        ├─ cpp
+│  │        │  ├─ CMakeLists.txt
+│  │        │  ├─ libusb
+│  │        │  │  └─ include
+│  │        │  │     └─ libusb.h
+│  │        │  ├─ native-lib.cpp
+│  │        │  └─ rtl-sdr
+│  │        │     └─ include
+│  │        │        ├─ rtl-sdr.h
+│  │        │        ├─ rtl-sdr_export.h
+│  │        │        └─ tuner_e4k.h
+│  │        ├─ java
+│  │        │  └─ com
+│  │        │     └─ dolcine
+│  │        │        ├─ MainActivity.kt
+│  │        │        ├─ MainApplication.kt
+│  │        │        ├─ NativeBridge.java
+│  │        │        ├─ NativeBridgeModule.java
+│  │        │        └─ NativeBridgePackage.java
+│  │        ├─ jniLibs
+│  │        │  └─ arm64-v8a
+│  │        │     ├─ librtlsdr.so
+│  │        │     └─ libusb1.0.so
+│  │        └─ res
+│  │           ├─ drawable
+│  │           │  ├─ ic_launcher_background.xml
+│  │           │  └─ rn_edit_text_material.xml
+│  │           ├─ drawable-hdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ drawable-mdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ drawable-xhdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ drawable-xxhdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ drawable-xxxhdpi
+│  │           │  └─ splashscreen_logo.png
+│  │           ├─ mipmap-anydpi-v26
+│  │           │  ├─ ic_launcher.xml
+│  │           │  └─ ic_launcher_round.xml
+│  │           ├─ mipmap-hdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ mipmap-mdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ mipmap-xhdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ mipmap-xxhdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ mipmap-xxxhdpi
+│  │           │  ├─ ic_launcher.webp
+│  │           │  ├─ ic_launcher_foreground.webp
+│  │           │  └─ ic_launcher_round.webp
+│  │           ├─ values
+│  │           │  ├─ colors.xml
+│  │           │  ├─ strings.xml
+│  │           │  └─ styles.xml
+│  │           └─ values-night
+│  │              └─ colors.xml
+│  ├─ build.gradle
+│  ├─ gradle
+│  │  └─ wrapper
+│  │     ├─ gradle-wrapper.jar
+│  │     └─ gradle-wrapper.properties
+│  ├─ gradle.properties
+│  ├─ gradlew
+│  ├─ gradlew.bat
+│  ├─ hs_err_pid10152.log
+│  └─ settings.gradle
+├─ app
+│  ├─ index.jsx
+│  └─ _layout.jsx
+├─ app.json
+├─ assets
+│  ├─ fonts
+│  │  └─ SpaceMono-Regular.ttf
+│  └─ images
+│     ├─ Drone.svg
+│     ├─ favicon.png
+│     ├─ Logo.png
+│     ├─ Splash.png
+│     └─ x-favicon.png
+├─ babel.config.js
+├─ dd.js
+├─ eas.json
+├─ eslint.config.js
+├─ index.js
+├─ metro.config.js
+├─ package-lock.json
+├─ package.json
+└─ README.md
+
+```

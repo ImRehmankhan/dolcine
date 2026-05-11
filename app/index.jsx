@@ -1,29 +1,26 @@
 import { useEffect, useState } from "react";
-import { NativeModules, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { NativeModules, Pressable, StyleSheet, Text, View } from "react-native";
 
 const { NativeBridge } = NativeModules;
 
 const App = () => {
   const [result, setResult] = useState("Loading...");
-  const [frequencyHz, setFrequencyHz] = useState("100100000");
-  const [iqSamples, setIqSamples] = useState("2400000");
-  const [gainDb, setGainDb] = useState("40");
   const [status, setStatus] = useState("Idle");
+  const [freq, setFreq] = useState(1000000);
+  const [samples, setSamples] = useState(8192);
+  const [gain, setGain] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
 
     const loadResult = async () => {
       try {
-        if (!NativeBridge?.getString) {
+        if (!NativeBridge) {
           throw new Error("NativeBridge is not available");
         }
 
-        const value = await NativeBridge.getString();
-        console.log(value);
-
         if (isMounted) {
-          setResult(value);
+          setResult("NativeBridge ready");
         }
       } catch (error) {
         console.warn(error);
@@ -43,28 +40,12 @@ const App = () => {
 
   const onStartReceiving = async () => {
     try {
-      if (!NativeBridge?.startReceiving) {
-        throw new Error("NativeBridge.startReceiving is not available");
-      }
-
-      const freq = Number(frequencyHz);
-      const samples = Number(iqSamples);
-      const gain = Number(gainDb);
-
-      if (!Number.isFinite(freq) || freq <= 0) {
-        throw new Error("Frequency must be a positive number in Hz");
-      }
-
-      if (!Number.isFinite(samples) || samples <= 0) {
-        throw new Error("IQ samples must be a positive number");
-      }
-
-      if (!Number.isFinite(gain) || gain < 0) {
-        throw new Error("Gain must be zero or a positive number (dB)");
+      if (!NativeBridge?.startSdr) {
+        throw new Error("NativeBridge.startSdr is not available");
       }
 
       setStatus("Starting native stream...");
-      const response = await NativeBridge.startReceiving(freq, samples, gain);
+      const response = await NativeBridge.startSdr();
       console.log("startReceiving response:", response);
       setStatus(response || `Requested: freq=${freq}Hz iq=${samples} gain=${gain}dB`);
     } catch (error) {
@@ -77,15 +58,6 @@ const App = () => {
     <View style={styles.container}>
       <Text style={styles.title}>RTL-SDR Receiver</Text>
       <Text style={styles.subtitle}>JNI Status: {result}</Text>
-
-      <Text style={styles.label}>Frequency (Hz)</Text>
-      <TextInput value={frequencyHz} onChangeText={setFrequencyHz} keyboardType="numeric" style={styles.input} placeholder="e.g. 100100000" placeholderTextColor="#8a8a8a" />
-
-      <Text style={styles.label}>IQ Samples (sample rate)</Text>
-      <TextInput value={iqSamples} onChangeText={setIqSamples} keyboardType="numeric" style={styles.input} placeholder="e.g. 2400000" placeholderTextColor="#8a8a8a" />
-
-      <Text style={styles.label}>Gain (dB)</Text>
-      <TextInput value={gainDb} onChangeText={setGainDb} keyboardType="numeric" style={styles.input} placeholder="e.g. 40" placeholderTextColor="#8a8a8a" />
 
       <Pressable style={styles.button} onPress={onStartReceiving}>
         <Text style={styles.buttonText}>Start Receiving</Text>
