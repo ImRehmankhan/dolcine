@@ -1,4 +1,19 @@
 <resources>
   <string name="app_name">Dolcine</string>
   <string name="expo_system_ui_user_interface_style" translatable="false">automatic</string>
+  
+  <string name="exception_OK">Operation successful</string>
+  <string name="exception_LIBUSB_GENERIC">USB Error: %s</string>
+  <string name="exception_LIBUSB_ERROR_ACCESS">USB permission denied - device cannot be accessed</string>
+  <string name="exception_WRONG_ARGS">Invalid arguments provided</string>
+  <string name="exception_INVALID_FD">Invalid file descriptor</string>
+  <string name="exception_NO_DEVICES">No RTL-SDR devices found</string>
+  <string name="exception_FAILED_TO_OPEN_DEVICE">Failed to open RTL-SDR device</string>
+  <string name="exception_CANNOT_RESTART">Cannot restart device</string>
+  <string name="exception_CANNOT_CLOSE">Cannot close device properly</string>
+  <string name="exception_UNKNOWN">Unknown error occurred</string>
+  <string name="exception_SIGNAL_CAUGHT">Signal caught during operation</string>
+  <string name="exception_NOT_ENOUGH_POWER">Not enough USB power for device</string>
+  <string name="exception_DEFAULT">Error code: %d</string>
+  <string name="platform_not_supported">Platform/API level not supported</string>
 </resources>

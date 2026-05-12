@@ -1,18 +1,47 @@
 package com.dolcine;
 
+import android.util.Log;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
 public class NativeBridge {
+    private static final String TAG = "NativeBridge";
+    private static boolean nativeLoaded = false;
 
     static {
-        System.loadLibrary("rtlsdr");
-        System.loadLibrary("native-lib");
+        try {
+            Log.d(TAG, "Loading native libraries...");
+
+            System.loadLibrary("rtlSdrAndroid");
+            nativeLoaded = true;
+
+            Log.d(TAG, "All native libraries loaded successfully");
+
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "Native library load failed", e);
+            nativeLoaded = false;
+        }
     }
 
-    public native String stringFromJNI();
+    public static boolean isNativeLoaded() {
+        return nativeLoaded;
+    }
 
-    // ONLY native SDR entry points
-    public native int openSdr(int fd);
+    public native long initialize();
 
-    public native void startStream();
+    public native void deInit(long pointer);
 
-    public native void stopStream();
+    public native void close(long pointer);
+
+    public native boolean openAsync(long pointer, int fd, int gain, long samplingrate, long frequency, int port, int ppm, int biast, String address, String devicePath) throws Exception;
+
+    public void announceOnOpen() {
+        Log.d(TAG, "SDR device opened");
+    }
+
+    
+
+ 
 }

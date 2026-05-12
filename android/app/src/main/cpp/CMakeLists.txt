@@ -1,34 +1,31 @@
-cmake_minimum_required(VERSION 3.10.2)
+cmake_minimum_required(VERSION 3.18.1)
+PROJECT("rtlSdrAndroid" C)
 
-project("native-lib")
+# Add librtlsdr subdirectory
+ADD_SUBDIRECTORY(librtlsdr)
 
-add_library(native-lib SHARED native-lib.cpp)
+# Collect all C source files
+FILE(GLOB_RECURSE SOURCES_LIB "src/*.c")
 
-find_library(log-lib log)
-find_library(android-lib android)
+# Compiler flags
+SET(CMAKE_C_FLAGS "-Wall -std=c99")
+SET(CMAKE_C_FLAGS_DEBUG "-g -DDEBUG")
+SET(CMAKE_C_FLAGS_RELEASE "-O1 -DNDEBUG")
 
-# libusb
-add_library(libusb SHARED IMPORTED)
-set_target_properties(libusb PROPERTIES
-    IMPORTED_LOCATION
-    ${CMAKE_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libusb1.0.so
+# Find Android logging library
+FIND_LIBRARY(LOG_LIB log)
+
+# Create native library
+ADD_LIBRARY(${PROJECT_NAME} SHARED ${SOURCES_LIB})
+
+# Include directories
+TARGET_INCLUDE_DIRECTORIES(${PROJECT_NAME} PRIVATE 
+    src
+    librtlsdr/include
 )
 
-# rtl-sdr
-add_library(rtlsdr SHARED IMPORTED)
-set_target_properties(rtlsdr PROPERTIES
-    IMPORTED_LOCATION
-    ${CMAKE_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/librtlsdr.so
-)
-
-target_include_directories(native-lib PRIVATE
-    ${CMAKE_SOURCE_DIR}/rtl-sdr/include
-    ${CMAKE_SOURCE_DIR}/libusb/include
-)
-
-target_link_libraries(native-lib
-    ${log-lib}
-    ${android-lib}
-    libusb
-    rtlsdr
+# Link libraries
+TARGET_LINK_LIBRARIES(${PROJECT_NAME}
+    ${LOG_LIB}
+    librtlsdr
 )

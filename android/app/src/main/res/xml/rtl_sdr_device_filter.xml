@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Realtek RTL2832 DVB dongle -->
+    <usb-device vendor-id="0x0bda" product-id="0x2832" />
+    <usb-device vendor-id="0x0bda" product-id="0x2838" />
+    <!-- Generic RTL devices -->
+    <usb-device vendor-id="0x1f4d" product-id="0xb803" />
+</resources>
